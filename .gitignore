@@ -1,0 +1,29 @@
+# Build outputs & portable packages
+build/
+portable/
+dist/
+**/build/
+**/.gradle/
+local.properties
+**/local.properties
+
+# Compiled binaries & libraries
+*.exe
+*.dll
+*.lib
+*.a
+*.obj
+*.o
+*.pdb
+*.ilk
+*.exp
+
+# Media recordings & temporary files
+*.mkv
+*.mp4
+*.log
+.vs/
+.vscode/
+.idea/
+*.user
+CMakeUserPresets.json
