@@ -37,11 +37,22 @@ public class ProVideoPipeline implements SurfaceTexture.OnFrameAvailableListener
             "attribute vec2 aUv;\n" +
             "uniform mat4 uTexMatrix;\n" +
             "uniform float uDigitalZoom;\n" +
+            "uniform int uDisplayRotation;\n" + // 0, 90, 180, 270
             "varying vec2 vUv;\n" +
             "void main() {\n" +
             "    gl_Position = vec4(aPos, 0.0, 1.0);\n" +
-            "    vec2 centered = (aUv - 0.5) / max(1.0, uDigitalZoom) + 0.5;\n" +
-            "    vec4 transformed = uTexMatrix * vec4(centered, 0.0, 1.0);\n" +
+            "    vec2 c = (aUv - 0.5) / max(1.0, uDigitalZoom);\n" +
+            "    vec2 r;\n" +
+            "    if (uDisplayRotation == 90) {\n" +
+            "        r = vec2(c.y, -c.x);\n" +
+            "    } else if (uDisplayRotation == 270) {\n" +
+            "        r = vec2(-c.y, c.x);\n" +
+            "    } else if (uDisplayRotation == 180) {\n" +
+            "        r = vec2(-c.x, -c.y);\n" +
+            "    } else {\n" +
+            "        r = c;\n" +
+            "    }\n" +
+            "    vec4 transformed = uTexMatrix * vec4(r + 0.5, 0.0, 1.0);\n" +
             "    vUv = transformed.xy;\n" +
             "}\n";
 
@@ -179,6 +190,7 @@ public class ProVideoPipeline implements SurfaceTexture.OnFrameAvailableListener
     private int uBrightnessLoc = -1;
     private int uContrastLoc = -1;
     private int uDigitalZoomLoc = -1;
+    private int uDisplayRotationLoc = -1;
 
     private FloatBuffer quadBuf;
     private SurfaceTexture cameraTexture;
@@ -191,6 +203,7 @@ public class ProVideoPipeline implements SurfaceTexture.OnFrameAvailableListener
     private volatile float brightness = 0.0f;
     private volatile float contrast = 1.05f;
     private volatile float digitalZoom = 1.0f;
+    private volatile int displayRotationDeg = 90;
     private volatile boolean released = false;
 
     public ProVideoPipeline() {
@@ -280,6 +293,11 @@ public class ProVideoPipeline implements SurfaceTexture.OnFrameAvailableListener
     public void setBrightness(float b) { this.brightness = Math.max(-0.35f, Math.min(0.35f, b)); }
     public void setContrast(float c) { this.contrast = Math.max(0.75f, Math.min(1.45f, c)); }
     public void setDigitalZoom(float dz) { this.digitalZoom = Math.max(1.0f, Math.min(10.0f, dz)); }
+    public void setDisplayRotationDegrees(int deg) {
+        int norm = ((deg % 360) + 360) % 360;
+        if (norm == 90 || norm == 180 || norm == 270) this.displayRotationDeg = norm;
+        else this.displayRotationDeg = 0;
+    }
 
     @Override
     public void onFrameAvailable(SurfaceTexture st) {
@@ -316,6 +334,7 @@ public class ProVideoPipeline implements SurfaceTexture.OnFrameAvailableListener
         GLES20.glUniform1f(uBrightnessLoc, brightness);
         GLES20.glUniform1f(uContrastLoc, contrast);
         GLES20.glUniform1f(uDigitalZoomLoc, digitalZoom);
+        GLES20.glUniform1i(uDisplayRotationLoc, displayRotationDeg);
 
         quadBuf.position(0);
         GLES20.glEnableVertexAttribArray(aPosLoc);
@@ -392,6 +411,7 @@ public class ProVideoPipeline implements SurfaceTexture.OnFrameAvailableListener
         uBrightnessLoc = GLES20.glGetUniformLocation(programId, "uBrightness");
         uContrastLoc = GLES20.glGetUniformLocation(programId, "uContrast");
         uDigitalZoomLoc = GLES20.glGetUniformLocation(programId, "uDigitalZoom");
+        uDisplayRotationLoc = GLES20.glGetUniformLocation(programId, "uDisplayRotation");
 
         int[] tex = new int[1];
         GLES20.glGenTextures(1, tex, 0);

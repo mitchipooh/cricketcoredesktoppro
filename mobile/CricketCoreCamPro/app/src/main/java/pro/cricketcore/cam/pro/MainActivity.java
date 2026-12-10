@@ -6,7 +6,9 @@ import android.app.AlertDialog;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.content.pm.ActivityInfo;
 import android.content.pm.PackageManager;
+import android.content.res.Configuration;
 import android.graphics.Color;
 import android.graphics.Rect;
 import android.graphics.drawable.GradientDrawable;
@@ -30,6 +32,7 @@ import android.os.HandlerThread;
 import android.util.Range;
 import android.view.Gravity;
 import android.view.MotionEvent;
+import android.view.OrientationEventListener;
 import android.view.ScaleGestureDetector;
 import android.view.Surface;
 import android.view.SurfaceHolder;
@@ -65,6 +68,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     private Button zoomBtn;
     private Button enhanceBtn;
     private Button brightBtn;
+    private Button orientBtn;
     private Button micBtn;
     private Button modeBtn;
     private Button dimBtn;
@@ -99,7 +103,9 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     private ScaleGestureDetector scaleDetector;
 
     private boolean useFrontCamera = false;
+    private boolean portraitMode = false;
     private boolean aeAfLocked = false;
+    private OrientationEventListener orientListener;
     private float currentZoom = 1.0f;
     private float hwMinZoom = 1.0f;
     private float hwMaxZoom = 8.0f;
@@ -158,6 +164,14 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
 
         buildUi();
         autoDiscoverStudio();
+
+        orientListener = new OrientationEventListener(this) {
+            @Override
+            public void onOrientationChanged(int orientation) {
+                syncDisplayRotationToPipeline();
+            }
+        };
+        if (orientListener.canDetectOrientation()) orientListener.enable();
 
         List<String> perms = new ArrayList<>();
         if (checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
@@ -335,6 +349,22 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
             }
         });
         botBar.addView(brightBtn);
+
+        orientBtn = makeBtn("Land", "#0284C7");
+        orientBtn.setOnClickListener(v -> {
+            portraitMode = !portraitMode;
+            orientBtn.setText(portraitMode ? "Port" : "Land");
+            orientBtn.setBackgroundColor(Color.parseColor(portraitMode ? "#7C3AED" : "#0284C7"));
+            setRequestedOrientation(portraitMode
+                    ? ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+                    : ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE);
+            uiHandler.postDelayed(this::syncDisplayRotationToPipeline, 150);
+            if (encoding) {
+                stopStreaming();
+                startStreaming();
+            }
+        });
+        botBar.addView(orientBtn);
 
         lockAeBtn = makeBtn("AE/AF Auto", "#1E293B");
         lockAeBtn.setOnClickListener(v -> {
@@ -514,7 +544,9 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
                 .apply();
 
         int[] p = presets[presetIndex];
-        int w = p[0], h = p[1], fps = p[2], bps = p[3];
+        int w = portraitMode ? p[1] : p[0];
+        int h = portraitMode ? p[0] : p[1];
+        int fps = p[2], bps = p[3];
 
         try {
             if (!micOnlyMode) {
@@ -823,6 +855,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
                 glCameraInputSurface = glPipeline.start(1920, 1080);
                 glPipeline.setEnhanceMode(enhanceMode);
                 glPipeline.setBrightness(brightnessSteps[brightnessIdx]);
+                syncDisplayRotationToPipeline();
                 if (previewSurfaceReady && previewView.getHolder().getSurface() != null &&
                         previewView.getHolder().getSurface().isValid()) {
                     glPipeline.setPreviewSurface(previewView.getHolder().getSurface(), previewW, previewH);
@@ -939,10 +972,34 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         }
     }
 
+    private void syncDisplayRotationToPipeline() {
+        if (glPipeline == null) return;
+        int rot = Surface.ROTATION_90;
+        try {
+            if (Build.VERSION.SDK_INT >= 30 && getDisplay() != null) {
+                rot = getDisplay().getRotation();
+            } else {
+                rot = getWindowManager().getDefaultDisplay().getRotation();
+            }
+        } catch (Exception ignored) {}
+        int deg = 0;
+        if (rot == Surface.ROTATION_90) deg = 90;
+        else if (rot == Surface.ROTATION_180) deg = 180;
+        else if (rot == Surface.ROTATION_270) deg = 270;
+        glPipeline.setDisplayRotationDegrees(deg);
+    }
+
+    @Override
+    public void onConfigurationChanged(Configuration newConfig) {
+        super.onConfigurationChanged(newConfig);
+        syncDisplayRotationToPipeline();
+    }
+
     @Override
     public void surfaceChanged(SurfaceHolder holder, int format, int width, int height) {
         previewW = Math.max(1, width);
         previewH = Math.max(1, height);
+        syncDisplayRotationToPipeline();
         if (glPipeline != null && holder.getSurface().isValid()) {
             glPipeline.setPreviewSurface(holder.getSurface(), previewW, previewH);
         }
@@ -968,6 +1025,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
 
     @Override
     protected void onDestroy() {
+        if (orientListener != null) orientListener.disable();
         uiHandler.removeCallbacks(telemetryTick);
         stopStreaming();
         closeCamera();
