@@ -717,11 +717,6 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
 
     private void applyZoom(float z) {
         currentZoom = Math.max(1.0f, Math.min(TOTAL_MAX_ZOOM, z));
-        zoomBtn.setText(String.format("Zoom %.1fx", currentZoom));
-        if (zoomSlider != null) {
-            int prog = Math.max(0, Math.min(190, Math.round((currentZoom - 1.0f) * 10.0f)));
-            if (zoomSlider.getProgress() != prog) zoomSlider.setProgress(prog);
-        }
         // Use phone's full hardware optical/telephoto zoom first, then extend seamlessly with GPU digital zoom up to 20x
         float hwZoom = Math.min(currentZoom, hwMaxZoom);
         float extraDigitalZoom = (currentZoom > hwMaxZoom && hwMaxZoom >= 1.0f) ? (currentZoom / hwMaxZoom) : 1.0f;
@@ -732,6 +727,14 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
             glPipeline.setDenoise(0.35f + 0.45f * zoomBoost);
         }
         updateCaptureRequest(hwZoom);
+        final float uiZoom = currentZoom;
+        runOnUiThread(() -> {
+            if (zoomBtn != null) zoomBtn.setText(String.format("Zoom %.1fx", uiZoom));
+            if (zoomSlider != null) {
+                int prog = Math.max(0, Math.min(190, Math.round((uiZoom - 1.0f) * 10.0f)));
+                if (zoomSlider.getProgress() != prog) zoomSlider.setProgress(prog);
+            }
+        });
     }
 
     private void updateCaptureRequest() {
@@ -820,9 +823,14 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
                 glCameraInputSurface = glPipeline.start(1920, 1080);
                 glPipeline.setEnhanceMode(enhanceMode);
                 glPipeline.setBrightness(brightnessSteps[brightnessIdx]);
-                if (previewSurfaceReady && previewView.getHolder().getSurface().isValid()) {
+                if (previewSurfaceReady && previewView.getHolder().getSurface() != null &&
+                        previewView.getHolder().getSurface().isValid()) {
                     glPipeline.setPreviewSurface(previewView.getHolder().getSurface(), previewW, previewH);
                 }
+            }
+            if (glCameraInputSurface == null) {
+                runOnUiThread(() -> statusLabel.setText("GPU pipeline init failed"));
+                return;
             }
 
             cameraManager.openCamera(pickedId, new CameraDevice.StateCallback() {
@@ -844,7 +852,8 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
                     cameraDevice = null;
                 }
             }, camHandler);
-        } catch (CameraAccessException ignored) {
+        } catch (Exception e) {
+            runOnUiThread(() -> statusLabel.setText("Camera error: " + e.getMessage()));
         }
     }
 
