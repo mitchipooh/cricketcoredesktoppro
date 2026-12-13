@@ -388,6 +388,7 @@ void SocialWebDockWidget::ensureWebViewInitialized() {
                 updateWebViewBounds();
 
                 if (m_impl->ready) {
+                    injectCricketCoreAuthScript();
                     const QString target = !m_impl->pendingUrl.isEmpty() ? m_impl->pendingUrl : m_currentUrl;
                     if (!target.isEmpty()) {
                         m_impl->webview->Navigate(target.toStdWString().c_str());
@@ -412,6 +413,49 @@ void SocialWebDockWidget::updateWebViewBounds() {
     const int h = std::max(1, static_cast<int>(m_webContainer->height() * dpr));
     RECT bounds{0, 0, w, h};
     m_impl->controller->put_Bounds(bounds);
+#endif
+}
+
+void SocialWebDockWidget::setCricketCoreAuthJson(const QString& rawAuthJson) {
+    if (m_pbAuthJson == rawAuthJson) return;
+    m_pbAuthJson = rawAuthJson;
+    injectCricketCoreAuthScript();
+}
+
+void SocialWebDockWidget::injectCricketCoreAuthScript() {
+#ifdef _WIN32
+    if (!m_impl || !m_impl->ready || !m_impl->webview || m_pbAuthJson.isEmpty()) return;
+    QString escaped = m_pbAuthJson;
+    escaped.replace("\\", "\\\\").replace("'", "\\'").replace("\n", "\\n").replace("\r", "");
+    const QString script = QString(
+        "(function(){"
+        "  try {"
+        "    if (location.hostname && (location.hostname === 'cricketcore.pro' || location.hostname.endsWith('.cricketcore.pro'))) {"
+        "      var nextVal = '%1';"
+        "      if (localStorage.getItem('pocketbase_auth') !== nextVal) {"
+        "        localStorage.setItem('pocketbase_auth', nextVal);"
+        "      }"
+        "    }"
+        "  } catch(e) {}"
+        "})();"
+    ).arg(escaped);
+    const std::wstring wScript = script.toStdWString();
+    m_impl->webview->AddScriptToExecuteOnDocumentCreated(wScript.c_str(), nullptr);
+    // Also apply immediately if already on cricketcore.pro
+    const QString immediateScript = QString(
+        "(function(){"
+        "  try {"
+        "    if (location.hostname && (location.hostname === 'cricketcore.pro' || location.hostname.endsWith('.cricketcore.pro'))) {"
+        "      var nextVal = '%1';"
+        "      if (localStorage.getItem('pocketbase_auth') !== nextVal) {"
+        "        localStorage.setItem('pocketbase_auth', nextVal);"
+        "        location.reload();"
+        "      }"
+        "    }"
+        "  } catch(e) {}"
+        "})();"
+    ).arg(escaped);
+    m_impl->webview->ExecuteScript(immediateScript.toStdWString().c_str(), nullptr);
 #endif
 }
 

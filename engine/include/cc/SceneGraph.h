@@ -30,6 +30,8 @@ public:
     bool setItemVisibility(const std::string& sceneId, const std::string& itemId, bool visible);
     bool updateItemTransform(const std::string& sceneId, const std::string& itemId,
                              float x, float y, float width, float height, float opacity = 1.0f);
+    bool updateItemCrop(const std::string& sceneId, const std::string& itemId,
+                        float cropLeft, float cropTop, float cropRight, float cropBottom);
     bool updateItemSource(const std::string& sceneId, const std::string& itemId,
                           const std::string& newSourceId, const std::string& newName);
     bool updateItemPlayback(const std::string& sceneId, const std::string& itemId,

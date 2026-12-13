@@ -3,6 +3,7 @@
 #include "D3D11ViewportWidget.h"
 #include "StudioConfig.h"
 #include "BroadcastSlateSource.h"
+#include "MatchGraphicSource.h"
 #include "ImageSlideshowSource.h"
 #include "SocialWebDockWidget.h"
 #include "VideoSwitcherWidget.h"
@@ -191,8 +192,37 @@ private:
 
 } // namespace
 
+#include <QClipboard>
+#include <QGuiApplication>
+#include <QPlainTextEdit>
+#include <QMutex>
+#include <QMutexLocker>
+
+namespace {
+QMutex g_errorLogMutex;
+QStringList g_errorLogEntries;
+QtMessageHandler g_prevMsgHandler = nullptr;
+
+void desktopProMsgHandler(QtMsgType type, const QMessageLogContext& ctx, const QString& msg) {
+    if (type == QtWarningMsg || type == QtCriticalMsg || type == QtFatalMsg) {
+        const char* tag = (type == QtWarningMsg) ? "WARN" : (type == QtCriticalMsg ? "ERROR" : "FATAL");
+        const QString line = QString("[%1] [%2] %3")
+            .arg(QDateTime::currentDateTime().toString("HH:mm:ss"), tag, msg);
+        {
+            QMutexLocker lk(&g_errorLogMutex);
+            g_errorLogEntries.append(line);
+            if (g_errorLogEntries.size() > 500) g_errorLogEntries.removeFirst();
+        }
+    }
+    if (g_prevMsgHandler) g_prevMsgHandler(type, ctx, msg);
+}
+} // namespace
+
 MainWindow::MainWindow(QWidget* parent)
     : QMainWindow(parent), m_pb(this), m_webOverlay(this) {
+    if (!g_prevMsgHandler) {
+        g_prevMsgHandler = qInstallMessageHandler(desktopProMsgHandler);
+    }
     setWindowTitle("CricketCoreDesktopPro Broadcast Studio");
     resize(1440, 860);
 
@@ -311,6 +341,8 @@ MainWindow::MainWindow(QWidget* parent)
                     m_replayPauseBtn->setEnabled(true);
                     m_replayPauseBtn->setText(paused ? "▶" : "⏸");
                 }
+                if (m_replayPrevFrameBtn) m_replayPrevFrameBtn->setEnabled(true);
+                if (m_replayNextFrameBtn) m_replayNextFrameBtn->setEnabled(true);
                 if (m_trimToggleBtn) m_trimToggleBtn->setEnabled(isReplayTransport);
                 if (!m_replayScrubbing && durSec > 0.1) {
                     m_replayScrubSlider->blockSignals(true);
@@ -334,6 +366,8 @@ MainWindow::MainWindow(QWidget* parent)
                     m_replayPauseBtn->setEnabled(false);
                     m_replayPauseBtn->setText("⏸");
                 }
+                if (m_replayPrevFrameBtn) m_replayPrevFrameBtn->setEnabled(false);
+                if (m_replayNextFrameBtn) m_replayNextFrameBtn->setEnabled(false);
                 if (m_trimToggleBtn) m_trimToggleBtn->setEnabled(false);
                 m_replayTimeLabel->setText("00:00 / 00:00");
             }
@@ -372,8 +406,21 @@ MainWindow::MainWindow(QWidget* parent)
 }
 
 MainWindow::~MainWindow() {
+    shutdownAll();
+}
+
+void MainWindow::closeEvent(QCloseEvent* event) {
+    shutdownAll();
+    QMainWindow::closeEvent(event);
+    QApplication::quit();
+}
+
+void MainWindow::shutdownAll() {
+    if (m_shuttingDown) return;
+    m_shuttingDown = true;
     m_stingerAnimTimer.stop();
     m_profileSaveTimer.stop();
+    m_autoPlayReplayTimer.stop();
     saveStudioProfile();
     if (m_socialLeftWidget) m_socialLeftWidget->shutdown();
     if (m_socialRightWidget) m_socialRightWidget->shutdown();
@@ -445,6 +492,9 @@ void MainWindow::setupUi() {
     auto* programCol = new QVBoxLayout(central);
     programCol->setContentsMargins(10, 8, 10, 8);
     programCol->setSpacing(6);
+    auto* programHdrRow = new QHBoxLayout();
+    programHdrRow->setContentsMargins(0, 0, 0, 0);
+    programHdrRow->setSpacing(4);
     m_programHdrLabel = new QLabel("PROGRAM (LIVE OUTPUT) — 16:9");
     m_programHdrLabel->setStyleSheet("color: #EF4444; font-weight: 800; font-size: 11px; letter-spacing: 1px;");
     m_programView = new D3D11ViewportWidget();
@@ -455,7 +505,38 @@ void MainWindow::setupUi() {
         m_engine.compositor().resizeProgram(w, h);
     });
     auto* programBox = new AspectRatioViewportBox(m_programView, 1920.0 / 1080.0, central);
-    programCol->addWidget(m_programHdrLabel);
+    auto makeZoomControls = [](AspectRatioViewportBox* box) {
+        auto* row = new QHBoxLayout();
+        row->setContentsMargins(0, 0, 0, 0);
+        row->setSpacing(3);
+        const QString btnCss =
+            "QPushButton { background: #1E293B; color: #CBD5E1; font-size: 10px; font-weight: 700; "
+            "border: 1px solid #334155; border-radius: 3px; padding: 1px 6px; min-height: 18px; }"
+            "QPushButton:hover { background: #334155; color: #FFFFFF; }";
+        auto* outBtn = new QPushButton("−");
+        auto* fitBtn = new QPushButton("Fit");
+        auto* inBtn = new QPushButton("+");
+        outBtn->setStyleSheet(btnCss);
+        fitBtn->setStyleSheet(btnCss);
+        inBtn->setStyleSheet(btnCss);
+        outBtn->setToolTip("Zoom Out (Ctrl + Mouse Wheel)");
+        fitBtn->setToolTip("Reset Zoom to Fit (Middle-Drag to pan when zoomed)");
+        inBtn->setToolTip("Zoom In (Ctrl + Mouse Wheel)");
+        QObject::connect(outBtn, &QPushButton::clicked, box, [box]() { box->setZoomFactor(box->zoomFactor() - 0.25); });
+        QObject::connect(fitBtn, &QPushButton::clicked, box, [box]() { box->resetZoom(); });
+        QObject::connect(inBtn, &QPushButton::clicked, box, [box]() { box->setZoomFactor(box->zoomFactor() + 0.25); });
+        QObject::connect(box, &AspectRatioViewportBox::zoomChanged, fitBtn, [fitBtn](double z) {
+            if (std::abs(z - 1.0) < 0.01) fitBtn->setText("Fit");
+            else fitBtn->setText(QString("%1%").arg(static_cast<int>(z * 100.0 + 0.5)));
+        });
+        row->addWidget(outBtn);
+        row->addWidget(fitBtn);
+        row->addWidget(inBtn);
+        return row;
+    };
+    programHdrRow->addWidget(m_programHdrLabel, 1);
+    programHdrRow->addLayout(makeZoomControls(programBox));
+    programCol->addLayout(programHdrRow);
     programCol->addWidget(programBox, 1);
     setCentralWidget(central);
 
@@ -468,6 +549,9 @@ void MainWindow::setupUi() {
     auto* previewCol = new QVBoxLayout(previewContainer);
     previewCol->setContentsMargins(8, 6, 8, 6);
     previewCol->setSpacing(6);
+    auto* previewHdrRow = new QHBoxLayout();
+    previewHdrRow->setContentsMargins(0, 0, 0, 0);
+    previewHdrRow->setSpacing(4);
     m_previewHdrLabel = new QLabel("PREVIEW (STAGED) — 16:9");
     m_previewHdrLabel->setStyleSheet("color: #38BDF8; font-weight: 800; font-size: 11px; letter-spacing: 1px;");
     m_previewView = new D3D11ViewportWidget();
@@ -478,7 +562,9 @@ void MainWindow::setupUi() {
         m_engine.compositor().resizePreview(w, h);
     });
     auto* previewBox = new AspectRatioViewportBox(m_previewView, 1920.0 / 1080.0, previewContainer);
-    previewCol->addWidget(m_previewHdrLabel);
+    previewHdrRow->addWidget(m_previewHdrLabel, 1);
+    previewHdrRow->addLayout(makeZoomControls(previewBox));
+    previewCol->addLayout(previewHdrRow);
     previewCol->addWidget(previewBox, 1);
     m_previewDock->setWidget(previewContainer);
 
@@ -516,6 +602,41 @@ void MainWindow::setupUi() {
     transCol->addWidget(fadeBtn);
     transCol->addWidget(m_transitionCombo);
     transCol->addWidget(m_transitionMsSpin);
+
+    // Fade-to-Black (FTB) slider & quick toggle
+    auto* ftbLbl = new QLabel("FTB: 0%");
+    ftbLbl->setAlignment(Qt::AlignCenter);
+    ftbLbl->setStyleSheet("color: #94A3B8; font-size: 9px; font-weight: 800; letter-spacing: 0.5px;");
+    auto* ftbSlider = new QSlider(Qt::Horizontal);
+    ftbSlider->setRange(0, 100);
+    ftbSlider->setValue(0);
+    ftbSlider->setMaximumWidth(110);
+    ftbSlider->setToolTip("Fade Program output to Black (0% = live, 100% = full black)");
+    auto* ftbBtn = new QPushButton("FTB");
+    ftbBtn->setCheckable(true);
+    ftbBtn->setMaximumWidth(110);
+    ftbBtn->setStyleSheet(
+        "QPushButton { background: #1E293B; color: #CBD5E1; font-weight: 800; font-size: 10px; border: 1px solid #475569; border-radius: 4px; padding: 2px 6px; }"
+        "QPushButton:checked { background: #DC2626; color: #FFFFFF; border-color: #EF4444; }");
+    ftbBtn->setToolTip("Toggle instant Fade to Black (100% / 0%)");
+    connect(ftbSlider, &QSlider::valueChanged, this, [this, ftbLbl, ftbBtn](int val) {
+        m_engine.compositor().setFadeToBlack(static_cast<float>(val) / 100.0f);
+        ftbLbl->setText(QString("FTB: %1%").arg(val));
+        ftbLbl->setStyleSheet(val > 0
+            ? "color: #EF4444; font-size: 9px; font-weight: 800; letter-spacing: 0.5px;"
+            : "color: #94A3B8; font-size: 9px; font-weight: 800; letter-spacing: 0.5px;");
+        if (ftbBtn->isChecked() != (val >= 100)) {
+            ftbBtn->blockSignals(true);
+            ftbBtn->setChecked(val >= 100);
+            ftbBtn->blockSignals(false);
+        }
+    });
+    connect(ftbBtn, &QPushButton::toggled, this, [ftbSlider](bool black) {
+        ftbSlider->setValue(black ? 100 : 0);
+    });
+    transCol->addWidget(ftbLbl);
+    transCol->addWidget(ftbSlider);
+    transCol->addWidget(ftbBtn);
     transCol->addStretch();
 
     m_transitionsDock->setWidget(transPanel);
@@ -1251,6 +1372,7 @@ void MainWindow::setupDocks() {
 
     connect(m_muteBtn, &QPushButton::toggled, this, [this](bool muted) {
         if (m_muteBtn) m_muteBtn->setText(muted ? "✕ Muted" : "Mute");
+        scheduleProfileSave();
     });
     connect(m_monitorBtn, &QPushButton::toggled, this, [this](bool on) {
         m_engine.audio().setMonitorEnabled(on);
@@ -1293,6 +1415,7 @@ void MainWindow::setupDocks() {
     };
     connect(m_deskGainSlider, &QSlider::valueChanged, this, updateDesktopAudio);
     connect(m_deskMuteBtn, &QPushButton::toggled, this, updateDesktopAudio);
+    connect(m_deskMuteBtn, &QPushButton::toggled, this, [this](bool) { scheduleProfileSave(); });
 
     // Wireless / USB Phone Camera Microphone row (CricketCore Cam)
     auto* phoneRow = new QHBoxLayout();
@@ -1328,6 +1451,7 @@ void MainWindow::setupDocks() {
     };
     connect(m_phoneGainSlider, &QSlider::valueChanged, this, updatePhoneAudio);
     connect(m_phoneMuteBtn, &QPushButton::toggled, this, updatePhoneAudio);
+    connect(m_phoneMuteBtn, &QPushButton::toggled, this, [this](bool) { scheduleProfileSave(); });
 
     m_sourceMixerLayout = new QVBoxLayout();
     m_sourceMixerLayout->setContentsMargins(0, 2, 0, 0);
@@ -1366,14 +1490,22 @@ void MainWindow::setupDocks() {
     m_playReplayBtn = new QPushButton("Play Replay");
     m_playReplayBtn->setStyleSheet("QPushButton { background: #1E1B4B; color: #C4B5FD; font-weight: 700; padding: 2px 7px; border-radius: 3px; border: 1px solid #8B5CF6; font-size: 10px; }"
                                    "QPushButton:hover { background: #312E81; }");
-    m_replaySpeedCombo = new QComboBox();
-    m_replaySpeedCombo->setToolTip("Replay playback speed");
-    m_replaySpeedCombo->addItem("0.25x", 0.25);
-    m_replaySpeedCombo->addItem("0.5x", 0.5);
-    m_replaySpeedCombo->addItem("0.75x", 0.75);
-    m_replaySpeedCombo->addItem("1.0x", 1.0);
-    m_replaySpeedCombo->setCurrentIndex(1);
-    m_replaySpeedCombo->setMaximumWidth(58);
+    auto* speedWrap = new QWidget();
+    auto* speedRow = new QHBoxLayout(speedWrap);
+    speedRow->setContentsMargins(2, 0, 2, 0);
+    speedRow->setSpacing(4);
+    m_replaySpeedSlider = new QSlider(Qt::Horizontal);
+    m_replaySpeedSlider->setRange(25, 200);
+    m_replaySpeedSlider->setSingleStep(5);
+    m_replaySpeedSlider->setPageStep(25);
+    m_replaySpeedSlider->setValue(50);
+    m_replaySpeedSlider->setFixedWidth(92);
+    m_replaySpeedSlider->setToolTip("Replay & Video Source playback speed (0.25x – 2.00x) — applies immediately");
+    m_replaySpeedLabel = new QLabel("0.50x");
+    m_replaySpeedLabel->setFixedWidth(36);
+    m_replaySpeedLabel->setStyleSheet("color: #38BDF8; font-weight: 800; font-size: 10px;");
+    speedRow->addWidget(m_replaySpeedSlider);
+    speedRow->addWidget(m_replaySpeedLabel);
     m_autoReplayCheck = new QCheckBox("Auto-Save");
     m_autoReplayCheck->setToolTip("Auto-save instant replay clips (including checked scenes) on FOUR, SIX, or WICKET");
     m_autoReplayCheck->setChecked(true);
@@ -1388,7 +1520,7 @@ void MainWindow::setupDocks() {
 
     replayCtrlFlow->addWidget(m_replayBtn);
     replayCtrlFlow->addWidget(m_playReplayBtn);
-    replayCtrlFlow->addWidget(m_replaySpeedCombo);
+    replayCtrlFlow->addWidget(speedWrap);
     replayCtrlFlow->addWidget(m_autoReplayCheck);
     replayCtrlFlow->addWidget(m_autoPlayReplayCheck);
     replayCtrlFlow->addWidget(m_folderBtn);
@@ -1443,10 +1575,18 @@ void MainWindow::setupDocks() {
     // Row 2: Replay Scrub Slider + Pause/Resume + 1-Button Mark In / Mark Out & Save Trimmer + Timecode
     auto* scrubRow = new QHBoxLayout();
     scrubRow->setSpacing(3);
+    m_replayPrevFrameBtn = new QPushButton("◀|");
+    m_replayPrevFrameBtn->setMaximumWidth(26);
+    m_replayPrevFrameBtn->setEnabled(false);
+    m_replayPrevFrameBtn->setToolTip("Step backward 1 frame (pauses playback)");
     m_replayPauseBtn = new QPushButton("⏸");
     m_replayPauseBtn->setMaximumWidth(26);
     m_replayPauseBtn->setEnabled(false);
     m_replayPauseBtn->setToolTip("Pause / Resume replay in Preview or Program");
+    m_replayNextFrameBtn = new QPushButton("|▶");
+    m_replayNextFrameBtn->setMaximumWidth(26);
+    m_replayNextFrameBtn->setEnabled(false);
+    m_replayNextFrameBtn->setToolTip("Step forward 1 frame (pauses playback)");
     m_trimToggleBtn = new QPushButton("Mark In");
     m_trimToggleBtn->setEnabled(false);
     m_trimToggleBtn->setToolTip("Click once before bowler delivers (Mark In), click again after shot (Mark Out & Save trimmed clip)");
@@ -1465,7 +1605,9 @@ void MainWindow::setupDocks() {
     m_replayScrubSlider->setToolTip("Scrub replay clip (click a clip below to preview & trim off-air)");
     m_replayTimeLabel = new QLabel("00:00 / 00:00");
     m_replayTimeLabel->setStyleSheet("color: #94A3B8; font-size: 10px; font-weight: 700; min-width: 68px;");
+    scrubRow->addWidget(m_replayPrevFrameBtn);
     scrubRow->addWidget(m_replayPauseBtn);
+    scrubRow->addWidget(m_replayNextFrameBtn);
     scrubRow->addWidget(m_trimToggleBtn);
     scrubRow->addWidget(m_trimCancelBtn);
     scrubRow->addWidget(m_replayScrubSlider, 1);
@@ -1536,6 +1678,18 @@ void MainWindow::setupDocks() {
         }
     });
 
+    connect(m_replayPrevFrameBtn, &QPushButton::clicked, this, [this]() {
+        if (auto mediaSrc = activeTransportMediaSource()) {
+            mediaSrc->stepFrame(-1);
+            if (m_replayPauseBtn) m_replayPauseBtn->setText("▶");
+        }
+    });
+    connect(m_replayNextFrameBtn, &QPushButton::clicked, this, [this]() {
+        if (auto mediaSrc = activeTransportMediaSource()) {
+            mediaSrc->stepFrame(1);
+            if (m_replayPauseBtn) m_replayPauseBtn->setText("▶");
+        }
+    });
     connect(m_replayPauseBtn, &QPushButton::clicked, this, [this]() {
         bool isReplay = false;
         if (auto mediaSrc = activeTransportMediaSource(&isReplay)) {
@@ -1559,7 +1713,19 @@ void MainWindow::setupDocks() {
 
     connect(m_autoReplayCheck, &QCheckBox::toggled, this, [this](bool) { scheduleProfileSave(); });
     connect(m_autoPlayReplayCheck, &QCheckBox::toggled, this, [this](bool) { scheduleProfileSave(); });
-    connect(m_replaySpeedCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int) { scheduleProfileSave(); });
+    connect(m_replaySpeedSlider, &QSlider::valueChanged, this, [this](int val) {
+        const float speed = std::clamp(static_cast<float>(val) / 100.0f, 0.25f, 2.0f);
+        if (m_replaySpeedLabel) {
+            m_replaySpeedLabel->setText(QString("%1x").arg(speed, 0, 'f', 2));
+        }
+        // Apply immediately to active on-air replay & replay preview
+        m_engine.setReplayPlaybackSpeed(speed);
+        // Also apply immediately to active transport video/media source (if any)
+        if (auto mediaSrc = activeTransportMediaSource()) {
+            mediaSrc->setPlaybackSpeed(speed);
+        }
+        scheduleProfileSave();
+    });
 
     m_highlightsList = new QListWidget();
     m_highlightsList->setToolTip("Single-click while a player is selected to tag clip • Double-click to play on-air");
@@ -1777,12 +1943,12 @@ void MainWindow::setupDocks() {
     });
 
     m_stingersDock->setWidget(stingersWidget);
-    addDockWidget(Qt::LeftDockWidgetArea, m_stingersDock);
-    splitDockWidget(m_socialLeftDock, m_stingersDock, Qt::Horizontal);
     addDockWidget(Qt::LeftDockWidgetArea, m_previewDock);
-    splitDockWidget(m_stingersDock, m_previewDock, Qt::Horizontal);
+    splitDockWidget(m_socialLeftDock, m_previewDock, Qt::Horizontal);
     addDockWidget(Qt::LeftDockWidgetArea, m_transitionsDock);
     splitDockWidget(m_previewDock, m_transitionsDock, Qt::Horizontal);
+    addDockWidget(Qt::LeftDockWidgetArea, m_stingersDock);
+    splitDockWidget(m_transitionsDock, m_stingersDock, Qt::Vertical);
 
     connect(m_stingersDock, &QDockWidget::dockLocationChanged, this, [this, stingersWidget](Qt::DockWidgetArea area) {
         if (area == Qt::TopDockWidgetArea || area == Qt::BottomDockWidgetArea) {
@@ -1803,6 +1969,9 @@ void MainWindow::setupDocks() {
     m_switcherDock->setWidget(m_switcherWidget);
     addDockWidget(Qt::TopDockWidgetArea, m_switcherDock);
     connect(m_switcherWidget, &VideoSwitcherWidget::sourceClicked, this, &MainWindow::switchToSourceFromSwitcher);
+    m_switcherWidget->setSourceFilter([this](const std::string& srcId, bool usedInAnyScene) {
+        return isSourceVisibleInSwitcher(srcId, usedInAnyScene);
+    });
     connect(m_switcherWidget, &VideoSwitcherWidget::settingsChanged, this, [this]() { scheduleProfileSave(); });
     connect(m_switcherDock, &QDockWidget::dockLocationChanged, this, [this](Qt::DockWidgetArea area) {
         if (m_switcherWidget) {
@@ -1869,7 +2038,41 @@ void MainWindow::setupDocks() {
             }
             scheduleProfileSave();
         });
+        auto* resetLayoutAct = m_viewMenu->addAction("Reset Default Layout");
+        connect(resetLayoutAct, &QAction::triggered, this, &MainWindow::resetDefaultLayout);
     }
+
+    // Comprehensive Help Menu (Tour, Layout Reset, Docs, Releases, About)
+    auto* helpMenu = menuBar()->addMenu("Help");
+    auto* tourAct = helpMenu->addAction("Start Interactive Studio Tour");
+    connect(tourAct, &QAction::triggered, this, &MainWindow::showStudioTour);
+    auto* helpResetLayoutAct = helpMenu->addAction("Reset Default Layout");
+    connect(helpResetLayoutAct, &QAction::triggered, this, &MainWindow::resetDefaultLayout);
+    helpMenu->addSeparator();
+    auto* shortcutsAct = helpMenu->addAction("Keyboard Shortcuts & Hotkeys...");
+    connect(shortcutsAct, &QAction::triggered, this, &MainWindow::openSettingsDialog);
+    auto* errLogAct = helpMenu->addAction("View Error Log...");
+    connect(errLogAct, &QAction::triggered, this, &MainWindow::openSettingsDialog);
+    helpMenu->addSeparator();
+    auto* docsAct = helpMenu->addAction("Online Documentation & User Guide");
+    connect(docsAct, &QAction::triggered, this, []() {
+        QDesktopServices::openUrl(QUrl("https://cricketcore.pro/docs"));
+    });
+    auto* releasesAct = helpMenu->addAction("Release Notes & Updates");
+    connect(releasesAct, &QAction::triggered, this, []() {
+        QDesktopServices::openUrl(QUrl("https://cricketcore.pro/docs#releases"));
+    });
+    helpMenu->addSeparator();
+    auto* aboutAct = helpMenu->addAction("About CricketCore Desktop Pro");
+    connect(aboutAct, &QAction::triggered, this, [this]() {
+        QMessageBox::about(
+            this,
+            "About CricketCore Desktop Pro",
+            "<h3>CricketCore Desktop Pro Broadcast Studio</h3>"
+            "<p>Hardware-accelerated D3D11 cricket broadcast studio with multiview switcher, "
+            "live slow-motion replay, stingers &amp; SFX, and CricketCore Match Sync.</p>"
+            "<p>Documentation &amp; Releases: <a href=\"https://cricketcore.pro/docs\">https://cricketcore.pro/docs</a></p>");
+    });
 
     // Ensure every single dock can snap to any edge (side, top, bottom), shrink freely, or detach
     for (auto* dock : findChildren<QDockWidget*>()) {
@@ -1877,8 +2080,10 @@ void MainWindow::setupDocks() {
         dock->setMinimumSize(100, 68);
     }
 
-    // Balanced proportions: Social | Stingers | Preview | Transitions | [Central Program] | Live Chat
-    resizeDocks({m_socialLeftDock, m_stingersDock, m_previewDock, m_transitionsDock}, {220, 114, 340, 106}, Qt::Horizontal);
+    // Balanced proportions matching default broadcast control-room layout:
+    // Top: Video Switcher | Middle: Social | Preview | (Transitions / Stingers) | Program | Live Chat
+    resizeDocks({m_socialLeftDock, m_previewDock, m_transitionsDock}, {220, 340, 118}, Qt::Horizontal);
+    resizeDocks({m_transitionsDock, m_stingersDock}, {210, 260}, Qt::Vertical);
     resizeDocks({m_socialRightDock}, {220}, Qt::Horizontal);
     resizeDocks({m_switcherDock}, {132}, Qt::Vertical);
     resizeDocks({scenesDock, sourcesDock, matchDock, audioDock, replayDock}, {165, 225, 340, 290, 260}, Qt::Horizontal);
@@ -2033,6 +2238,11 @@ void MainWindow::setupConnections() {
             m_matchCombo->addItem("No Matches Found (Local Mode)");
         }
     });
+
+    connect(&m_pb, &PocketBaseSession::fullMatchRecordUpdated, this,
+            [this](const QString&, const QJsonObject& fullRecord) {
+                updateLiveMatchGraphics(LiveMatchGraphicData::fromPocketBaseRecord(fullRecord));
+            });
 
     connect(&m_pb, &PocketBaseSession::liveMatchUpdated, this,
             [this](const QString&, const QString& teamA, const QString& teamB,
@@ -2288,15 +2498,27 @@ void MainWindow::setupConnections() {
         if (!itemId.empty()) {
             if (auto item = m_engine.sceneGraph().getItemCopy(sceneId, itemId)) {
                 const float r = 0.032f;
-                const bool nearL = std::fabs(nx - item->x) < r;
-                const bool nearR = std::fabs(nx - (item->x + item->width)) < r;
-                const bool nearT = std::fabs(ny - item->y) < r;
-                const bool nearB = std::fabs(ny - (item->y + item->height)) < r;
+                const float vx = item->x + item->width * item->cropLeft;
+                const float vy = item->y + item->height * item->cropTop;
+                const float vw = item->width * (1.0f - item->cropLeft - item->cropRight);
+                const float vh = item->height * (1.0f - item->cropTop - item->cropBottom);
+                const bool nearL = std::fabs(nx - vx) < r;
+                const bool nearR = std::fabs(nx - (vx + vw)) < r;
+                const bool nearT = std::fabs(ny - vy) < r;
+                const bool nearB = std::fabs(ny - (vy + vh)) < r;
+                const bool altHeld = (QGuiApplication::keyboardModifiers() & Qt::AltModifier);
                 DragMode corner = DragMode::None;
-                if (nearL && nearT) corner = DragMode::ResizeTL;
-                else if (nearR && nearT) corner = DragMode::ResizeTR;
-                else if (nearL && nearB) corner = DragMode::ResizeBL;
-                else if (nearR && nearB) corner = DragMode::ResizeBR;
+                if (altHeld) {
+                    if (nearL && ny >= vy - r && ny <= vy + vh + r) corner = DragMode::CropL;
+                    else if (nearR && ny >= vy - r && ny <= vy + vh + r) corner = DragMode::CropR;
+                    else if (nearT && nx >= vx - r && nx <= vx + vw + r) corner = DragMode::CropT;
+                    else if (nearB && nx >= vx - r && nx <= vx + vw + r) corner = DragMode::CropB;
+                } else {
+                    if (nearL && nearT) corner = DragMode::ResizeTL;
+                    else if (nearR && nearT) corner = DragMode::ResizeTR;
+                    else if (nearL && nearB) corner = DragMode::ResizeBL;
+                    else if (nearR && nearB) corner = DragMode::ResizeBR;
+                }
                 if (corner != DragMode::None) {
                     m_dragMode = corner;
                     m_dragItemId = itemId;
@@ -2362,6 +2584,22 @@ void MainWindow::setupConnections() {
         float w = m_dragStartItem.width;
         float h = m_dragStartItem.height;
         const float minSz = 0.08f;
+
+        if (m_dragMode == DragMode::CropL || m_dragMode == DragMode::CropR ||
+            m_dragMode == DragMode::CropT || m_dragMode == DragMode::CropB) {
+            float cl = m_dragStartItem.cropLeft;
+            float cr = m_dragStartItem.cropRight;
+            float ct = m_dragStartItem.cropTop;
+            float cb = m_dragStartItem.cropBottom;
+            const float invW = m_dragStartItem.width > 0.01f ? (1.0f / m_dragStartItem.width) : 1.0f;
+            const float invH = m_dragStartItem.height > 0.01f ? (1.0f / m_dragStartItem.height) : 1.0f;
+            if (m_dragMode == DragMode::CropL) cl = std::clamp(m_dragStartItem.cropLeft + dx * invW, 0.0f, 0.92f - cr);
+            else if (m_dragMode == DragMode::CropR) cr = std::clamp(m_dragStartItem.cropRight - dx * invW, 0.0f, 0.92f - cl);
+            else if (m_dragMode == DragMode::CropT) ct = std::clamp(m_dragStartItem.cropTop + dy * invH, 0.0f, 0.92f - cb);
+            else if (m_dragMode == DragMode::CropB) cb = std::clamp(m_dragStartItem.cropBottom - dy * invH, 0.0f, 0.92f - ct);
+            m_engine.sceneGraph().updateItemCrop(sceneId, m_dragItemId, cl, ct, cr, cb);
+            return;
+        }
 
         if (m_dragMode == DragMode::Move) {
             x += dx;
@@ -2475,9 +2713,8 @@ void MainWindow::setupConnections() {
 }
 
 float MainWindow::selectedReplaySpeed() const {
-    if (!m_replaySpeedCombo) return 1.0f;
-    const double v = m_replaySpeedCombo->currentData().toDouble();
-    return v > 0.0 ? static_cast<float>(v) : 1.0f;
+    if (!m_replaySpeedSlider) return 0.5f;
+    return std::clamp(static_cast<float>(m_replaySpeedSlider->value()) / 100.0f, 0.25f, 2.0f);
 }
 
 cc::TransitionType MainWindow::selectedTransitionType() const {
@@ -2527,6 +2764,18 @@ void MainWindow::refreshScenesList() {
     m_scenesList->blockSignals(false);
 }
 
+bool MainWindow::isSourceVisibleInSwitcher(const std::string& sourceId, bool usedInAnyScene) const {
+    const QString key = QString::fromStdString(sourceId);
+    auto it = m_switcherSourceOverrides.constFind(key);
+    if (it != m_switcherSourceOverrides.constEnd()) {
+        return it.value();
+    }
+    if (sourceId.rfind("slate_", 0) == 0 || sourceId.rfind("mg_", 0) == 0) {
+        return usedInAnyScene;
+    }
+    return true;
+}
+
 void MainWindow::refreshSourcesList() {
     m_sourcesList->blockSignals(true);
     m_sourcesList->clear();
@@ -2537,6 +2786,30 @@ void MainWindow::refreshSourcesList() {
             lwItem->setCheckState(item.visible ? Qt::Checked : Qt::Unchecked);
             lwItem->setData(Qt::UserRole, QString::fromStdString(item.id));
             m_sourcesList->addItem(lwItem);
+
+            // Right-aligned checkbox to toggle visibility in the Video Switcher
+            auto* rowW = new QWidget(m_sourcesList);
+            rowW->setAttribute(Qt::WA_TranslucentBackground);
+            rowW->setStyleSheet("background: transparent;");
+            auto* rowL = new QHBoxLayout(rowW);
+            rowL->setContentsMargins(0, 0, 4, 0);
+            rowL->setSpacing(0);
+            rowL->addStretch(1);
+
+            auto* swCheck = new QCheckBox("SW", rowW);
+            swCheck->setToolTip("Show this source in the Video Switcher");
+            swCheck->setChecked(isSourceVisibleInSwitcher(item.sourceId, item.visible));
+            swCheck->setStyleSheet(
+                "QCheckBox { color: #94A3B8; font-size: 10px; font-weight: 700; spacing: 3px; background: transparent; }"
+                "QCheckBox::indicator { width: 13px; height: 13px; }");
+            const QString srcKey = QString::fromStdString(item.sourceId);
+            connect(swCheck, &QCheckBox::toggled, this, [this, srcKey](bool checked) {
+                m_switcherSourceOverrides.insert(srcKey, checked);
+                if (m_switcherWidget) m_switcherWidget->refreshNow();
+                scheduleProfileSave();
+            });
+            rowL->addWidget(swCheck);
+            m_sourcesList->setItemWidget(lwItem, rowW);
         }
     }
     m_sourcesList->blockSignals(false);
@@ -3583,6 +3856,7 @@ void MainWindow::loadStudioProfile() {
     m_streamDelayEnabled = p.streamDelayEnabled;
     m_streamDelaySec = std::clamp(p.streamDelaySeconds, 1, 60);
     m_cameraCounter = std::max(1, p.sourceCounter);
+    m_switcherSourceOverrides = p.switcherSourceOverrides;
 
     if (!p.destinations.empty()) {
         m_engine.setDestinations(p.destinations);
@@ -3740,6 +4014,11 @@ void MainWindow::loadStudioProfile() {
                     s.id, s.name, s.uri.toStdString(),
                     s.width > 0 ? s.width : 1280,
                     s.height > 0 ? s.height : 720);
+            } else if (s.type == "match_graphic") {
+                src = std::make_shared<MatchGraphicSource>(
+                    s.id, s.name, s.uri.toStdString(),
+                    s.width > 0 ? s.width : 1280,
+                    s.height > 0 ? s.height : 720);
             }
 
             if (src) {
@@ -3794,18 +4073,28 @@ void MainWindow::loadStudioProfile() {
 
     if (m_socialLeftWidget) {
         m_socialLeftWidget->setAccountKey(acctKey);
+        m_socialLeftWidget->setCricketCoreAuthJson(m_pb.rawAuthJson());
         m_socialLeftWidget->setZoomFactor(p.socialLeftZoom);
         m_socialLeftWidget->setPlatformAndUrl(p.socialLeftPlatform, p.socialLeftUrl, true);
     }
     if (m_socialRightWidget) {
         m_socialRightWidget->setAccountKey(acctKey);
+        m_socialRightWidget->setCricketCoreAuthJson(m_pb.rawAuthJson());
         m_socialRightWidget->setZoomFactor(p.socialRightZoom);
         m_socialRightWidget->setPlatformAndUrl(p.socialRightPlatform, p.socialRightUrl, true);
     }
 
     if (m_autoReplayCheck) m_autoReplayCheck->setChecked(p.autoSaveReplay);
     if (m_autoPlayReplayCheck) m_autoPlayReplayCheck->setChecked(p.autoPlayReplay);
-    if (m_replaySpeedCombo) m_replaySpeedCombo->setCurrentIndex(std::clamp(p.replaySpeedIndex, 0, 3));
+    if (m_replaySpeedSlider) {
+        int pct = p.replaySpeedIndex;
+        // Backwards compatibility with legacy 0..3 dropdown indices
+        if (pct == 0) pct = 25;
+        else if (pct == 1) pct = 50;
+        else if (pct == 2) pct = 75;
+        else if (pct == 3) pct = 100;
+        m_replaySpeedSlider->setValue(std::clamp(pct, 25, 200));
+    }
     if (m_transitionCombo) m_transitionCombo->setCurrentIndex(std::clamp(p.transitionTypeIndex, 0, 4));
     if (m_transitionMsSpin) m_transitionMsSpin->setValue(std::clamp(p.transitionDurationMs, 100, 1500));
     if (m_switcherWidget) {
@@ -3813,6 +4102,15 @@ void MainWindow::loadStudioProfile() {
         m_switcherWidget->setLiveMode(p.switcherLiveMode, false);
     }
     m_stingerSfxEnabled = p.stingerSfxEnabled;
+    m_hasCompletedTour = p.hasCompletedTour;
+    if (!m_hasCompletedTour) {
+        QTimer::singleShot(900, this, [this]() {
+            if (!m_hasCompletedTour) showStudioTour();
+        });
+    }
+    if (m_muteBtn) m_muteBtn->setChecked(p.micMuted);
+    if (m_deskMuteBtn) m_deskMuteBtn->setChecked(p.desktopAudioMuted);
+    if (m_phoneMuteBtn) m_phoneMuteBtn->setChecked(p.phoneAudioMuted);
     m_stingerSfxVolumePct = std::clamp(p.stingerSfxVolumePct, 0, 150);
     m_sfxReplay = std::clamp(p.sfxReplay, 0, 5);
     m_sfxLive = std::clamp(p.sfxLive, 0, 5);
@@ -3830,6 +4128,7 @@ void MainWindow::loadStudioProfile() {
     setAutomationMode(p.automationMode, false);
 
     ensureBeRightBackScene();
+    ensureBuiltInMatchGraphicScenes();
     m_engine.syncMultiSceneReplayBuffers();
     m_loadingProfile = false;
 }
@@ -3898,6 +4197,74 @@ void MainWindow::ensureBeRightBackScene() {
     }
 }
 
+void MainWindow::ensureBuiltInMatchGraphicScenes() {
+    static const std::vector<std::string> kSceneOrder = {
+        "Team vs Team",
+        "Score at the Break",
+        "Match Result",
+        "Match Graphics"
+    };
+
+    const auto allScenes = m_engine.sceneGraph().scenes();
+    for (const auto& sceneName : kSceneOrder) {
+        std::string sceneId;
+        for (const auto& sc : allScenes) {
+            if (sc.name == sceneName) {
+                sceneId = sc.id;
+                break;
+            }
+        }
+        if (sceneId.empty()) {
+            sceneId = m_engine.sceneGraph().addScene(sceneName);
+        }
+
+        auto scOpt = m_engine.sceneGraph().getSceneCopy(sceneId);
+        if (!scOpt) continue;
+
+        std::unordered_set<std::string> existingSrcIds;
+        bool anyGraphicVisible = false;
+        for (const auto& item : scOpt->items) {
+            existingSrcIds.insert(item.sourceId);
+            if (item.visible && item.sourceId.rfind("mg_", 0) == 0) {
+                anyGraphicVisible = true;
+            }
+        }
+
+        bool firstAdded = true;
+        for (const auto& spec : builtInMatchGraphics()) {
+            if (spec.sceneGroup != sceneName) continue;
+            if (!m_engine.getSource(spec.id)) {
+                auto mgSrc = std::make_shared<MatchGraphicSource>(
+                    spec.id, spec.displayName, spec.presetKey, 1280, 720);
+                mgSrc->start();
+                m_engine.registerSource(mgSrc);
+            }
+            if (!existingSrcIds.count(spec.id)) {
+                cc::SceneItem item;
+                item.sourceId = spec.id;
+                item.name = spec.displayName;
+                item.x = 0.0f;
+                item.y = 0.0f;
+                item.width = 1.0f;
+                item.height = 1.0f;
+                item.opacity = 1.0f;
+                item.visible = (!anyGraphicVisible && firstAdded);
+                m_engine.sceneGraph().addItemToScene(sceneId, item);
+                if (item.visible) anyGraphicVisible = true;
+                firstAdded = false;
+            }
+        }
+    }
+}
+
+void MainWindow::updateLiveMatchGraphics(const LiveMatchGraphicData& data) {
+    for (const auto& spec : builtInMatchGraphics()) {
+        if (auto mg = std::dynamic_pointer_cast<MatchGraphicSource>(m_engine.getSource(spec.id))) {
+            mg->updateMatchData(data);
+        }
+    }
+}
+
 void MainWindow::saveStudioProfile() {
     if (m_loadingProfile || m_activeAccountKey.isEmpty()) return;
     StudioProfile p;
@@ -3947,7 +4314,7 @@ void MainWindow::saveStudioProfile() {
     }
     p.autoSaveReplay = m_autoReplayCheck ? m_autoReplayCheck->isChecked() : true;
     p.autoPlayReplay = m_autoPlayReplayCheck ? m_autoPlayReplayCheck->isChecked() : false;
-    p.replaySpeedIndex = m_replaySpeedCombo ? m_replaySpeedCombo->currentIndex() : 1;
+    p.replaySpeedIndex = m_replaySpeedSlider ? m_replaySpeedSlider->value() : 50;
     p.automationMode = m_automationMode;
     p.recordingsDirectory = QString::fromStdString(m_engine.recordingsDirectory());
     p.transitionTypeIndex = m_transitionCombo ? m_transitionCombo->currentIndex() : 0;
@@ -3957,6 +4324,10 @@ void MainWindow::saveStudioProfile() {
         p.switcherSnapIntervalSec = m_switcherWidget->snapIntervalSec();
     }
     p.stingerSfxEnabled = m_stingerSfxEnabled;
+    p.hasCompletedTour = m_hasCompletedTour;
+    p.micMuted = m_muteBtn ? m_muteBtn->isChecked() : false;
+    p.desktopAudioMuted = m_deskMuteBtn ? m_deskMuteBtn->isChecked() : false;
+    p.phoneAudioMuted = m_phoneMuteBtn ? m_phoneMuteBtn->isChecked() : false;
     p.stingerSfxVolumePct = m_stingerSfxVolumePct;
     p.sfxReplay = m_sfxReplay;
     p.sfxLive = m_sfxLive;
@@ -3966,6 +4337,7 @@ void MainWindow::saveStudioProfile() {
 
     // Persist scenes & referenced sources (excluding ephemeral on-air replay source)
     p.sourceCounter = m_cameraCounter;
+    p.switcherSourceOverrides = m_switcherSourceOverrides;
     p.previewSceneId = m_engine.sceneGraph().previewSceneId();
     p.programSceneId = m_engine.sceneGraph().programSceneId();
 
@@ -4038,6 +4410,11 @@ void MainWindow::saveStudioProfile() {
             ps.uri = QString::fromStdString(slate->presetKey());
             ps.width = slate->width();
             ps.height = slate->height();
+        } else if (auto mg = std::dynamic_pointer_cast<MatchGraphicSource>(src)) {
+            ps.type = "match_graphic";
+            ps.uri = QString::fromStdString(mg->presetKey());
+            ps.width = mg->width();
+            ps.height = mg->height();
         } else {
             continue;
         }
@@ -5073,6 +5450,52 @@ void MainWindow::openSettingsDialog() {
     hkScroll->setWidget(hkTab);
     tabs->addTab(hkScroll, "Hotkeys");
 
+    // TAB 5: Error Log
+    auto* logTab = new QWidget();
+    auto* logL = new QVBoxLayout(logTab);
+    logL->setContentsMargins(10, 10, 10, 10);
+    logL->setSpacing(6);
+    auto* logHdr = new QLabel("Runtime Warnings & Errors (latest 500 entries)");
+    logHdr->setStyleSheet("color: #94A3B8; font-size: 11px; font-weight: 700;");
+    auto* logView = new QPlainTextEdit();
+    logView->setReadOnly(true);
+    logView->setStyleSheet("QPlainTextEdit { background: #020617; color: #FCA5A5; font-family: Consolas, monospace; font-size: 11px; border: 1px solid #334155; border-radius: 4px; }");
+    auto refreshLogView = [logView]() {
+        QString text;
+        {
+            QMutexLocker lk(&g_errorLogMutex);
+            text = g_errorLogEntries.isEmpty()
+                ? QString("No warnings or errors recorded in this session.")
+                : g_errorLogEntries.join("\n");
+        }
+        logView->setPlainText(text);
+        logView->moveCursor(QTextCursor::End);
+    };
+    refreshLogView();
+    auto* logBtnRow = new QHBoxLayout();
+    auto* refreshLogBtn = new QPushButton("Refresh");
+    auto* copyLogBtn = new QPushButton("Copy Log");
+    auto* clearLogBtn = new QPushButton("Clear");
+    logBtnRow->addWidget(refreshLogBtn);
+    logBtnRow->addWidget(copyLogBtn);
+    logBtnRow->addWidget(clearLogBtn);
+    logBtnRow->addStretch();
+    QObject::connect(refreshLogBtn, &QPushButton::clicked, logView, refreshLogView);
+    QObject::connect(copyLogBtn, &QPushButton::clicked, logView, [logView]() {
+        if (auto* cb = QGuiApplication::clipboard()) cb->setText(logView->toPlainText());
+    });
+    QObject::connect(clearLogBtn, &QPushButton::clicked, logView, [refreshLogView]() {
+        {
+            QMutexLocker lk(&g_errorLogMutex);
+            g_errorLogEntries.clear();
+        }
+        refreshLogView();
+    });
+    logL->addWidget(logHdr);
+    logL->addWidget(logView, 1);
+    logL->addLayout(logBtnRow);
+    tabs->addTab(logTab, "Error Log");
+
     root->addWidget(tabs, 1);
 
     auto* footer = new QHBoxLayout();
@@ -5655,4 +6078,198 @@ void MainWindow::refreshCompilationsMenu() {
                                        ? QString("Compilations  ")
                                        : QString("Compilations (%1)  ").arg(byPlayer.size()));
     }
+}
+
+void MainWindow::resetDefaultLayout() {
+    auto* scenesDock = findChild<QDockWidget*>("dock_scenes");
+    auto* sourcesDock = findChild<QDockWidget*>("dock_sources");
+    auto* matchDock = findChild<QDockWidget*>("dock_match");
+    auto* audioDock = findChild<QDockWidget*>("dock_audio");
+    auto* replayDock = findChild<QDockWidget*>("dock_replay");
+
+    for (auto* dock : findChildren<QDockWidget*>()) {
+        dock->setFloating(false);
+        if (dock == m_previewDock && !m_studioMode) continue;
+        dock->show();
+    }
+
+    if (m_switcherDock) addDockWidget(Qt::TopDockWidgetArea, m_switcherDock);
+    if (m_socialLeftDock) addDockWidget(Qt::LeftDockWidgetArea, m_socialLeftDock);
+    if (m_previewDock) {
+        addDockWidget(Qt::LeftDockWidgetArea, m_previewDock);
+        if (m_socialLeftDock) splitDockWidget(m_socialLeftDock, m_previewDock, Qt::Horizontal);
+    }
+    if (m_transitionsDock) {
+        addDockWidget(Qt::LeftDockWidgetArea, m_transitionsDock);
+        if (m_previewDock) splitDockWidget(m_previewDock, m_transitionsDock, Qt::Horizontal);
+    }
+    if (m_stingersDock) {
+        addDockWidget(Qt::LeftDockWidgetArea, m_stingersDock);
+        if (m_transitionsDock) splitDockWidget(m_transitionsDock, m_stingersDock, Qt::Vertical);
+    }
+    if (m_socialRightDock) addDockWidget(Qt::RightDockWidgetArea, m_socialRightDock);
+
+    if (scenesDock) addDockWidget(Qt::BottomDockWidgetArea, scenesDock);
+    if (sourcesDock) {
+        addDockWidget(Qt::BottomDockWidgetArea, sourcesDock);
+        if (scenesDock) splitDockWidget(scenesDock, sourcesDock, Qt::Horizontal);
+    }
+    if (matchDock) {
+        addDockWidget(Qt::BottomDockWidgetArea, matchDock);
+        if (sourcesDock) splitDockWidget(sourcesDock, matchDock, Qt::Horizontal);
+    }
+    if (audioDock) {
+        addDockWidget(Qt::BottomDockWidgetArea, audioDock);
+        if (matchDock) splitDockWidget(matchDock, audioDock, Qt::Horizontal);
+    }
+    if (replayDock) {
+        addDockWidget(Qt::BottomDockWidgetArea, replayDock);
+        if (audioDock) splitDockWidget(audioDock, replayDock, Qt::Horizontal);
+    }
+
+    if (m_socialLeftDock && m_previewDock && m_transitionsDock) {
+        resizeDocks({m_socialLeftDock, m_previewDock, m_transitionsDock}, {220, 340, 118}, Qt::Horizontal);
+    }
+    if (m_transitionsDock && m_stingersDock) {
+        resizeDocks({m_transitionsDock, m_stingersDock}, {210, 260}, Qt::Vertical);
+    }
+    if (m_socialRightDock) resizeDocks({m_socialRightDock}, {220}, Qt::Horizontal);
+    if (m_switcherDock) resizeDocks({m_switcherDock}, {132}, Qt::Vertical);
+    if (scenesDock && sourcesDock && matchDock && audioDock && replayDock) {
+        resizeDocks({scenesDock, sourcesDock, matchDock, audioDock, replayDock}, {165, 225, 340, 290, 260}, Qt::Horizontal);
+    }
+
+    scheduleProfileSave();
+    statusBar()->showMessage("Restored default broadcast control-room layout.", 3000);
+}
+
+void MainWindow::showStudioTour() {
+    struct TourStep {
+        QString title;
+        QString body;
+    };
+    const std::vector<TourStep> steps = {
+        {
+            "1. Welcome to CricketCore Desktop Pro",
+            "<p>This quick tour walks you through every dock in your broadcast control room.</p>"
+            "<p><b>Managing Docks:</b></p>"
+            "<ul>"
+            "<li><b>Close any dock:</b> Click the <b>×</b> button in the top-right corner of its title bar.</li>"
+            "<li><b>Move or undock:</b> Drag a dock's title bar to snap it to another edge or float it on a second monitor.</li>"
+            "<li><b>Restore closed docks:</b> Open the <b>View</b> menu and check the dock name, click <b>View → Show All Panels</b>, or click <b>View / Help → Reset Default Layout</b>.</li>"
+            "</ul>"
+        },
+        {
+            "2. Video Switcher & Preview / Program Monitors",
+            "<ul>"
+            "<li><b>Video Switcher (Top):</b> Click any camera or scene tile to stage it in Preview (or cut live). Toggle <b>Snaps</b> (low CPU) or <b>Live</b> previews.</li>"
+            "<li><b>Preview (Staged) &amp; Program (Live):</b> Stage scenes in Preview before cutting them to Program.</li>"
+            "<li><b>OBS-Style Zoom &amp; Pan:</b> Use the <b>− / Fit / +</b> buttons in each monitor header, or hold <b>Ctrl + Mouse Wheel</b> to zoom (50%–400%) and <b>Middle-Click Drag</b> to pan.</li>"
+            "</ul>"
+        },
+        {
+            "3. Transitions, Fade-to-Black (FTB) & Stingers",
+            "<ul>"
+            "<li><b>Transitions Dock:</b> Use <b>CUT →</b> for instant cuts, <b>TRANS →</b> for animated transitions (Fade, Slide, Zoom, Dip Black), and the <b>FTB</b> slider/button to smoothly fade Program to black.</li>"
+            "<li><b>Stingers &amp; SFX Dock:</b> Trigger animated Replay, Live, Review/DRS, Theme, and Format stingers with optional sound effects (<b>SFX</b>).</li>"
+            "</ul>"
+        },
+        {
+            "4. Scenes & Sources",
+            "<ul>"
+            "<li><b>Scenes (Bottom Left):</b> Create and switch between broadcast layouts (Main Broadcast, Instant Replay, Be Right Back, Camera Angles).</li>"
+            "<li><b>Sources:</b> Add cameras, phone cameras, screen captures, videos, images, and browser overlays. Drag sources directly on the Preview canvas to reposition or resize.</li>"
+            "</ul>"
+        },
+        {
+            "5. Match Sync & Broadcast Overlays",
+            "<ul>"
+            "<li>Connect a live CricketCore match to drive automated <b>Score Bars</b>, <b>4 / 6 / Wicket</b> event graphics, scorecards, analytics charts, and sponsor banners.</li>"
+            "<li>Use <b>Manual</b>, <b>Auto</b>, or <b>Auto + Cards</b> modes to control how much automation runs during live play.</li>"
+            "</ul>"
+        },
+        {
+            "6. Audio Mixer & Instant Replay",
+            "<ul>"
+            "<li><b>Audio Mixer:</b> Control Mic, Desktop, Phone, and Media audio levels, filters (HPF, Gate, Limiter), and Mute states — <b>muted sources are remembered across restarts</b>.</li>"
+            "<li><b>Instant Replay:</b> Save the last 20s clip, scrub/trim with <b>Mark In</b>, adjust slow-motion live with the <b>speed slider (0.25x–2.00x)</b>, and step frame-by-frame with <b>◀|</b> and <b>|▶</b>.</li>"
+            "</ul>"
+        },
+        {
+            "7. Social Panels, Settings & Online Docs",
+            "<ul>"
+            "<li><b>Social Dashboard &amp; Live Chat:</b> Embedded YouTube Studio, Facebook Live, and CricketCore Match views. CricketCore views log in automatically with your profile; YouTube Studio stays signed in per profile.</li>"
+            "<li><b>Settings → Error Log:</b> View, copy, or clear runtime warnings and errors anytime.</li>"
+            "<li><b>Need more help?</b> Open <b>Help → Online Documentation &amp; User Guide</b> (<a href=\"https://cricketcore.pro/docs\">cricketcore.pro/docs</a>) for full guides and release notes.</li>"
+            "</ul>"
+        }
+    };
+
+    QDialog dlg(this);
+    dlg.setWindowTitle("CricketCore Desktop Pro — Quick Studio Tour");
+    dlg.setMinimumSize(560, 360);
+    dlg.setStyleSheet(
+        "QDialog { background: #0F172A; color: #F8FAFC; }"
+        "QLabel { color: #E2E8F0; }"
+        "QPushButton { background: #1E293B; color: #F8FAFC; font-weight: 700; padding: 6px 14px; border: 1px solid #334155; border-radius: 5px; }"
+        "QPushButton:hover { background: #334155; }");
+
+    auto* layout = new QVBoxLayout(&dlg);
+    layout->setContentsMargins(18, 16, 18, 16);
+    layout->setSpacing(10);
+
+    auto* stepLbl = new QLabel();
+    stepLbl->setStyleSheet("color: #38BDF8; font-size: 11px; font-weight: 800; letter-spacing: 0.8px;");
+    auto* titleLbl = new QLabel();
+    titleLbl->setStyleSheet("color: #F8FAFC; font-size: 16px; font-weight: 800;");
+    auto* bodyLbl = new QLabel();
+    bodyLbl->setWordWrap(true);
+    bodyLbl->setOpenExternalLinks(true);
+    bodyLbl->setTextFormat(Qt::RichText);
+    bodyLbl->setStyleSheet("color: #CBD5E1; font-size: 12px; line-height: 1.45;");
+
+    layout->addWidget(stepLbl);
+    layout->addWidget(titleLbl);
+    layout->addWidget(bodyLbl, 1);
+
+    auto* navRow = new QHBoxLayout();
+    auto* docsBtn = new QPushButton("Open Online Docs");
+    auto* prevBtn = new QPushButton("← Previous");
+    auto* nextBtn = new QPushButton("Next →");
+    nextBtn->setStyleSheet("QPushButton { background: #059669; color: #FFFFFF; font-weight: 800; padding: 6px 16px; border: none; border-radius: 5px; }"
+                           "QPushButton:hover { background: #10B981; }");
+    navRow->addWidget(docsBtn);
+    navRow->addStretch();
+    navRow->addWidget(prevBtn);
+    navRow->addWidget(nextBtn);
+    layout->addLayout(navRow);
+
+    int idx = 0;
+    auto renderStep = [&]() {
+        stepLbl->setText(QString("STEP %1 OF %2").arg(idx + 1).arg(steps.size()));
+        titleLbl->setText(steps[idx].title);
+        bodyLbl->setText(steps[idx].body);
+        prevBtn->setEnabled(idx > 0);
+        nextBtn->setText(idx + 1 >= static_cast<int>(steps.size()) ? "Finish Tour" : "Next →");
+    };
+    renderStep();
+
+    connect(docsBtn, &QPushButton::clicked, &dlg, []() {
+        QDesktopServices::openUrl(QUrl("https://cricketcore.pro/docs"));
+    });
+    connect(prevBtn, &QPushButton::clicked, &dlg, [&]() {
+        if (idx > 0) { --idx; renderStep(); }
+    });
+    connect(nextBtn, &QPushButton::clicked, &dlg, [&]() {
+        if (idx + 1 < static_cast<int>(steps.size())) {
+            ++idx;
+            renderStep();
+        } else {
+            dlg.accept();
+        }
+    });
+
+    dlg.exec();
+    m_hasCompletedTour = true;
+    scheduleProfileSave();
 }

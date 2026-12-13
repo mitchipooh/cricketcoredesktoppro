@@ -713,6 +713,28 @@ void BroadcastEngine::setReplayPaused(bool paused) {
     }
 }
 
+void BroadcastEngine::setReplayPlaybackSpeed(float speed) {
+    const float clamped = std::clamp(speed, 0.25f, 2.0f);
+    std::shared_ptr<IVideoSource> activeSrc;
+    std::shared_ptr<IVideoSource> previewSrc;
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        m_activeReplaySpeed = clamped;
+        if (m_replayOnAir && !m_activeReplaySourceId.empty()) {
+            auto it = m_sources.find(m_activeReplaySourceId);
+            if (it != m_sources.end()) activeSrc = it->second;
+        }
+        auto pit = m_sources.find("src_replay_preview");
+        if (pit != m_sources.end()) previewSrc = pit->second;
+    }
+    if (auto ff = std::dynamic_pointer_cast<FFmpegMediaSource>(activeSrc)) {
+        ff->setPlaybackSpeed(clamped);
+    }
+    if (auto ff = std::dynamic_pointer_cast<FFmpegMediaSource>(previewSrc)) {
+        ff->setPlaybackSpeed(clamped);
+    }
+}
+
 void BroadcastEngine::seekReplayFraction(float fraction) {
     std::shared_ptr<IVideoSource> src;
     {

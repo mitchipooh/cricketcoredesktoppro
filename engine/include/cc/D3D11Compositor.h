@@ -42,6 +42,10 @@ public:
     void updateStingerFrame(const VideoFrame& stingerFrame);
     void clearStingerFrame();
 
+    // Fade-to-Black (FTB) amount for Program output (0.0 = live, 1.0 = full black)
+    void setFadeToBlack(float amount);
+    float fadeToBlack() const;
+
     // Register offscreen Program output tap (for hardware encoding / recording / replay)
     void setProgramFrameCallback(std::function<void(const VideoFrame&)> cb, uint32_t outWidth = 1280, uint32_t outHeight = 720, int targetFps = 30);
 

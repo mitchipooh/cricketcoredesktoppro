@@ -150,7 +150,9 @@ public:
     std::string urlOrPath() const { return m_urlOrPath; }
     bool loop() const { return m_loop.load(); }
     void setLoop(bool loop) { m_loop.store(loop); }
-    float playbackSpeed() const { return m_playbackSpeed; }
+    float playbackSpeed() const { return m_playbackSpeed.load(); }
+    void setPlaybackSpeed(float speed) { m_playbackSpeed.store(std::clamp(speed, 0.25f, 2.0f)); }
+    void stepFrame(int dir);
 
     void setPlaybackFinishedCallback(std::function<void()> cb);
     void setAudioCallback(std::function<void(const float* stereoPcm, size_t frameCount, uint32_t sampleRate)> cb);
@@ -177,7 +179,9 @@ private:
     std::string m_urlOrPath;
     SourceKind m_kind;
     std::atomic<bool> m_loop{true};
-    float m_playbackSpeed = 1.0f;
+    std::atomic<float> m_playbackSpeed{1.0f};
+    std::atomic<double> m_fps{30.0};
+    std::atomic<int> m_stepBudget{0};
     std::mutex m_cbMutex;
     std::function<void()> m_onFinished;
     std::function<void(const float*, size_t, uint32_t)> m_onAudio;

@@ -77,6 +77,7 @@ struct StudioProfile {
     std::string previewSceneId;
     std::string programSceneId;
     int sourceCounter = 1;
+    QMap<QString, bool> switcherSourceOverrides;
 
     // Persistent Custom Hero Card / Ticker / Image
     QString commName;
@@ -112,6 +113,11 @@ struct StudioProfile {
     int sfxReview = 4; // DrumHit
     int sfxFormat = 5; // LaserZip
     int sfxEvent = 2;  // Thunder
+
+    // Persistent Audio Mixer Mute states (survive restarts)
+    bool micMuted = false;
+    bool phoneAudioMuted = false;
+    bool hasCompletedTour = false;
 };
 
 struct ProfileEntry {

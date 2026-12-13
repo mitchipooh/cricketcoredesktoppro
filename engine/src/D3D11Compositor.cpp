@@ -31,13 +31,14 @@ struct PSInput {
 cbuffer QuadParams : register(b0) {
     float4 rect;    // x, y, w, h in normalized [0..1] top-left coords
     float4 color;   // r, g, b, alpha multiplier
+    float4 uvRect;  // u0, v0, uW, vH for OBS-style edge cropping
 };
 PSInput main(VSInput input) {
     PSInput output;
     float nx = rect.x + input.pos.x * rect.z;
     float ny = rect.y + input.pos.y * rect.w;
     output.pos = float4(nx * 2.0f - 1.0f, 1.0f - ny * 2.0f, 0.0f, 1.0f);
-    output.uv = input.uv;
+    output.uv = uvRect.xy + input.uv * uvRect.zw;
     return output;
 }
 )";
@@ -48,6 +49,7 @@ SamplerState samp0 : register(s0);
 cbuffer QuadParams : register(b0) {
     float4 rect;
     float4 color;
+    float4 uvRect;
 };
 struct PSInput {
     float4 pos : SV_POSITION;
@@ -67,6 +69,7 @@ struct QuadVertex {
 struct alignas(16) QuadConstants {
     float rect[4];
     float color[4];
+    float uvRect[4];
 };
 
 std::string wideToUtf8(const wchar_t* wstr) {
@@ -153,6 +156,7 @@ struct D3D11Compositor::Impl {
     bool stingerDirty = false;
     bool stingerClearRequested = false;
     bool hasStinger = false;
+    std::atomic<float> fadeToBlack{0.0f};
 
     SceneGraph* sceneGraph = nullptr;
     std::function<std::shared_ptr<IVideoSource>(const std::string&)> sourceLookup;
@@ -267,7 +271,8 @@ struct D3D11Compositor::Impl {
     }
 
     void drawTexturedQuad(ID3D11ShaderResourceView* srv, float x, float y, float w, float h, float alpha,
-                          float r = 1.0f, float g = 1.0f, float b = 1.0f) {
+                          float r = 1.0f, float g = 1.0f, float b = 1.0f,
+                          float u0 = 0.0f, float v0 = 0.0f, float uW = 1.0f, float vH = 1.0f) {
         if (!srv || !context) return;
 
         QuadConstants cb{};
@@ -279,6 +284,10 @@ struct D3D11Compositor::Impl {
         cb.color[1] = g;
         cb.color[2] = b;
         cb.color[3] = alpha;
+        cb.uvRect[0] = u0;
+        cb.uvRect[1] = v0;
+        cb.uvRect[2] = uW;
+        cb.uvRect[3] = vH;
 
         D3D11_MAPPED_SUBRESOURCE mapped{};
         if (SUCCEEDED(context->Map(constantBuffer, 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) {
@@ -320,7 +329,16 @@ struct D3D11Compositor::Impl {
                 const float sy = cy + (item.y - cy) * scale + offsetY;
                 const float sw = item.width * scale;
                 const float sh = item.height * scale;
-                drawTexturedQuad(it->second.srv, sx, sy, sw, sh, item.opacity * masterAlpha);
+                const float cl = std::clamp(item.cropLeft, 0.0f, 0.92f);
+                const float cr = std::clamp(item.cropRight, 0.0f, 0.92f - cl);
+                const float ct = std::clamp(item.cropTop, 0.0f, 0.92f);
+                const float cb = std::clamp(item.cropBottom, 0.0f, 0.92f - ct);
+                const float qx = sx + sw * cl;
+                const float qy = sy + sh * ct;
+                const float qw = sw * (1.0f - cl - cr);
+                const float qh = sh * (1.0f - ct - cb);
+                drawTexturedQuad(it->second.srv, qx, qy, qw, qh, item.opacity * masterAlpha,
+                                 1.0f, 1.0f, 1.0f, cl, ct, 1.0f - cl - cr, 1.0f - ct - cb);
             }
         }
     }
@@ -436,6 +454,12 @@ struct D3D11Compositor::Impl {
         }
         if (drawOverlay && hasStinger && stingerTexture.srv) {
             drawTexturedQuad(stingerTexture.srv, 0.0f, 0.0f, 1.0f, 1.0f, 1.0f);
+        }
+        if (drawOverlay && whitePixelTexture.srv) {
+            const float ftb = std::clamp(fadeToBlack.load(), 0.0f, 1.0f);
+            if (ftb > 0.001f) {
+                drawTexturedQuad(whitePixelTexture.srv, 0.0f, 0.0f, 1.0f, 1.0f, ftb, 0.0f, 0.0f, 0.0f);
+            }
         }
 
         target.swapChain->Present(0, 0);
@@ -919,6 +943,14 @@ void D3D11Compositor::clearStingerFrame() {
     std::lock_guard<std::mutex> lock(m_impl->stingerMutex);
     m_impl->stingerClearRequested = true;
     m_impl->stingerDirty = false;
+}
+
+void D3D11Compositor::setFadeToBlack(float amount) {
+    m_impl->fadeToBlack.store(std::clamp(amount, 0.0f, 1.0f));
+}
+
+float D3D11Compositor::fadeToBlack() const {
+    return m_impl->fadeToBlack.load();
 }
 
 void D3D11Compositor::setProgramFrameCallback(std::function<void(const VideoFrame&)> cb, uint32_t outWidth, uint32_t outHeight, int targetFps) {

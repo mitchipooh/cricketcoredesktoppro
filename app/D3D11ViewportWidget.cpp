@@ -3,7 +3,9 @@
 #include <QMouseEvent>
 #include <QResizeEvent>
 #include <QShowEvent>
+#include <QWheelEvent>
 #include <algorithm>
+#include <cmath>
 
 D3D11ViewportWidget::D3D11ViewportWidget(QWidget* parent)
     : QWidget(parent) {
@@ -68,6 +70,13 @@ void D3D11ViewportWidget::resizeEvent(QResizeEvent* event) {
 }
 
 void D3D11ViewportWidget::mousePressEvent(QMouseEvent* event) {
+    if (event->button() == Qt::MiddleButton) {
+        m_panning = true;
+        m_lastPanPos = event->globalPosition().toPoint();
+        setCursor(Qt::ClosedHandCursor);
+        event->accept();
+        return;
+    }
     if (event->button() == Qt::LeftButton && width() > 0 && height() > 0) {
         const float nx = static_cast<float>(event->position().x()) / static_cast<float>(width());
         const float ny = static_cast<float>(event->position().y()) / static_cast<float>(height());
@@ -77,6 +86,14 @@ void D3D11ViewportWidget::mousePressEvent(QMouseEvent* event) {
 }
 
 void D3D11ViewportWidget::mouseMoveEvent(QMouseEvent* event) {
+    if (m_panning) {
+        const QPoint cur = event->globalPosition().toPoint();
+        const QPoint delta = cur - m_lastPanPos;
+        m_lastPanPos = cur;
+        emit panDelta(delta.x(), delta.y());
+        event->accept();
+        return;
+    }
     if (width() > 0 && height() > 0) {
         const float nx = static_cast<float>(event->position().x()) / static_cast<float>(width());
         const float ny = static_cast<float>(event->position().y()) / static_cast<float>(height());
@@ -86,12 +103,30 @@ void D3D11ViewportWidget::mouseMoveEvent(QMouseEvent* event) {
 }
 
 void D3D11ViewportWidget::mouseReleaseEvent(QMouseEvent* event) {
+    if (event->button() == Qt::MiddleButton && m_panning) {
+        m_panning = false;
+        unsetCursor();
+        event->accept();
+        return;
+    }
     if (event->button() == Qt::LeftButton && width() > 0 && height() > 0) {
         const float nx = static_cast<float>(event->position().x()) / static_cast<float>(width());
         const float ny = static_cast<float>(event->position().y()) / static_cast<float>(height());
         emit canvasMouseReleased(std::clamp(nx, 0.0f, 1.0f), std::clamp(ny, 0.0f, 1.0f));
     }
     QWidget::mouseReleaseEvent(event);
+}
+
+void D3D11ViewportWidget::wheelEvent(QWheelEvent* event) {
+    if (event->modifiers() & Qt::ControlModifier) {
+        const int delta = event->angleDelta().y();
+        if (delta != 0) {
+            emit zoomWheelDelta(delta);
+            event->accept();
+            return;
+        }
+    }
+    QWidget::wheelEvent(event);
 }
 
 AspectRatioViewportBox::AspectRatioViewportBox(QWidget* child, double aspectRatio, QWidget* parent)
@@ -101,8 +136,46 @@ AspectRatioViewportBox::AspectRatioViewportBox(QWidget* child, double aspectRati
     if (m_child) {
         m_child->setParent(this);
         m_child->show();
+        if (auto* vp = qobject_cast<D3D11ViewportWidget*>(m_child)) {
+            connect(vp, &D3D11ViewportWidget::zoomWheelDelta, this, [this](int delta) {
+                const double step = (delta > 0) ? 0.15 : -0.15;
+                setZoomFactor(m_zoom + step);
+            });
+            connect(vp, &D3D11ViewportWidget::panDelta, this, &AspectRatioViewportBox::panBy);
+        }
         layoutChild();
     }
+}
+
+void AspectRatioViewportBox::setZoomFactor(double zoom) {
+    const double clamped = std::clamp(zoom, 0.5, 4.0);
+    if (std::abs(clamped - m_zoom) < 0.001) return;
+    m_zoom = clamped;
+    if (m_zoom <= 1.0) {
+        m_panX = 0;
+        m_panY = 0;
+    }
+    layoutChild();
+    emit zoomChanged(m_zoom);
+}
+
+void AspectRatioViewportBox::resetZoom() {
+    m_panX = 0;
+    m_panY = 0;
+    if (std::abs(m_zoom - 1.0) < 0.001) {
+        layoutChild();
+        return;
+    }
+    m_zoom = 1.0;
+    layoutChild();
+    emit zoomChanged(m_zoom);
+}
+
+void AspectRatioViewportBox::panBy(int dx, int dy) {
+    if (m_zoom <= 1.0) return;
+    m_panX += dx;
+    m_panY += dy;
+    layoutChild();
 }
 
 void AspectRatioViewportBox::resizeEvent(QResizeEvent* event) {
@@ -110,19 +183,35 @@ void AspectRatioViewportBox::resizeEvent(QResizeEvent* event) {
     layoutChild();
 }
 
+void AspectRatioViewportBox::wheelEvent(QWheelEvent* event) {
+    if (event->modifiers() & Qt::ControlModifier) {
+        const int delta = event->angleDelta().y();
+        if (delta != 0) {
+            setZoomFactor(m_zoom + (delta > 0 ? 0.15 : -0.15));
+            event->accept();
+            return;
+        }
+    }
+    QWidget::wheelEvent(event);
+}
+
 void AspectRatioViewportBox::layoutChild() {
     if (!m_child) return;
     const int availW = std::max(1, width() - 2);
     const int availH = std::max(1, height() - 2);
-    int targetW = availW;
-    int targetH = static_cast<int>(targetW / m_aspectRatio + 0.5);
-    if (targetH > availH) {
-        targetH = availH;
-        targetW = static_cast<int>(targetH * m_aspectRatio + 0.5);
+    int fitW = availW;
+    int fitH = static_cast<int>(fitW / m_aspectRatio + 0.5);
+    if (fitH > availH) {
+        fitH = availH;
+        fitW = static_cast<int>(fitH * m_aspectRatio + 0.5);
     }
-    targetW = std::max(16, targetW);
-    targetH = std::max(9, targetH);
-    const int x = (width() - targetW) / 2;
-    const int y = (height() - targetH) / 2;
+    const int targetW = std::max(16, static_cast<int>(fitW * m_zoom + 0.5));
+    const int targetH = std::max(9, static_cast<int>(fitH * m_zoom + 0.5));
+    const int maxPanX = std::max(0, (targetW - width()) / 2 + 40);
+    const int maxPanY = std::max(0, (targetH - height()) / 2 + 40);
+    m_panX = std::clamp(m_panX, -maxPanX, maxPanX);
+    m_panY = std::clamp(m_panY, -maxPanY, maxPanY);
+    const int x = (width() - targetW) / 2 + m_panX;
+    const int y = (height() - targetH) / 2 + m_panY;
     m_child->setGeometry(x, y, targetW, targetH);
 }

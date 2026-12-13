@@ -200,11 +200,34 @@ bool SceneGraph::updateItemTransform(const std::string& sceneId, const std::stri
         if (s.id == sceneId) {
             for (auto& item : s.items) {
                 if (item.id == itemId) {
-                    item.x = x;
-                    item.y = y;
-                    item.width = std::clamp(width, 0.05f, 1.0f);
-                    item.height = std::clamp(height, 0.05f, 1.0f);
+                    item.x = std::clamp(x, -3.0f, 3.0f);
+                    item.y = std::clamp(y, -3.0f, 3.0f);
+                    item.width = std::clamp(width, 0.05f, 4.0f);
+                    item.height = std::clamp(height, 0.05f, 4.0f);
                     item.opacity = std::clamp(opacity, 0.0f, 1.0f);
+                    return true;
+                }
+            }
+        }
+    }
+    return false;
+}
+
+bool SceneGraph::updateItemCrop(const std::string& sceneId, const std::string& itemId,
+                                float cropLeft, float cropTop, float cropRight, float cropBottom) {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    for (auto& s : m_scenes) {
+        if (s.id == sceneId) {
+            for (auto& item : s.items) {
+                if (item.id == itemId) {
+                    const float cl = std::clamp(cropLeft, 0.0f, 0.92f);
+                    const float cr = std::clamp(cropRight, 0.0f, 0.92f - cl);
+                    const float ct = std::clamp(cropTop, 0.0f, 0.92f);
+                    const float cb = std::clamp(cropBottom, 0.0f, 0.92f - ct);
+                    item.cropLeft = cl;
+                    item.cropTop = ct;
+                    item.cropRight = cr;
+                    item.cropBottom = cb;
                     return true;
                 }
             }

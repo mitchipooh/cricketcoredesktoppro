@@ -53,6 +53,7 @@ public:
     bool isReplayOnAir() const;
     bool replayPlaybackState(double& outPosSec, double& outDurSec, bool& outPaused) const;
     void setReplayPaused(bool paused);
+    void setReplayPlaybackSpeed(float speed);
     void seekReplayFraction(float fraction);
     void setReplayTrimOutSeconds(double outSec);
     bool trimReplayClipMkv(const std::string& inputPath, double startSec, double endSec,

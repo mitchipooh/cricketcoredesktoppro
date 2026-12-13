@@ -48,6 +48,24 @@ void FFmpegMediaSource::setAudioCallback(std::function<void(const float*, size_t
 
 void FFmpegMediaSource::seekToFraction(float fraction) {
     m_pendingSeekFraction.store(std::clamp(fraction, 0.0f, 1.0f));
+    if (m_paused.load()) {
+        m_stepBudget.store(1);
+    }
+}
+
+void FFmpegMediaSource::stepFrame(int dir) {
+    m_paused.store(true);
+    if (dir >= 0) {
+        m_stepBudget.store(1);
+    } else {
+        const double dur = m_durationSec.load();
+        const double fps = std::clamp(m_fps.load(), 10.0, 120.0);
+        if (dur > 0.0) {
+            const double prevSec = std::max(0.0, m_positionSec.load() - (1.0 / fps));
+            m_pendingSeekFraction.store(static_cast<float>(std::clamp(prevSec / dur, 0.0, 1.0)));
+            m_stepBudget.store(1);
+        }
+    }
 }
 
 void FFmpegMediaSource::restart() {
@@ -175,15 +193,14 @@ void FFmpegMediaSource::decodeLoop() {
 
         // Compute pacing interval for local video files (respects slow-motion playbackSpeed!)
         double fps = 30.0;
-        double frameDelayMs = 33.33;
+        double baseFrameDelayMs = 33.33;
         if (stream->avg_frame_rate.num > 0 && stream->avg_frame_rate.den > 0) {
             const double candidate = av_q2d(stream->avg_frame_rate);
             if (candidate > 1.0 && candidate < 120.0) {
                 fps = candidate;
-                frameDelayMs = 1000.0 / fps;
+                baseFrameDelayMs = 1000.0 / fps;
             }
         }
-        frameDelayMs /= static_cast<double>(m_playbackSpeed);
         const double tbSec = av_q2d(stream->time_base);
         double streamDur = 0.0;
         if (fmt->duration > 0 && fmt->duration != AV_NOPTS_VALUE) {
@@ -196,6 +213,7 @@ void FFmpegMediaSource::decodeLoop() {
                 streamDur = (static_cast<double>(fsz) * 8.0) / static_cast<double>(fmt->bit_rate);
             }
         }
+        m_fps.store(fps);
         m_durationSec.store(streamDur);
         m_positionSec.store(0.0);
 
@@ -207,6 +225,7 @@ void FFmpegMediaSource::decodeLoop() {
         AVPixelFormat lastFmt = AV_PIX_FMT_NONE;
         uint64_t decodedFrames = 0;
         uint64_t decodedAudioFrames = 0;
+        double seekTargetSec = -1.0;
         std::vector<float> audioOutBuf;
 
         while (m_running.load()) {
@@ -221,12 +240,14 @@ void FFmpegMediaSource::decodeLoop() {
                     if (av_seek_frame(fmt, -1, targetUs, AVSEEK_FLAG_BACKWARD) >= 0) {
                         if (decCtx) avcodec_flush_buffers(decCtx);
                         if (aDecCtx) avcodec_flush_buffers(aDecCtx);
-                        m_positionSec.store(static_cast<double>(targetUs) / static_cast<double>(AV_TIME_BASE));
+                        seekTargetSec = static_cast<double>(targetUs) / static_cast<double>(AV_TIME_BASE);
+                        m_positionSec.store(seekTargetSec);
                     }
                 }
             }
 
-            if (m_paused.load()) {
+            const bool stepping = (m_stepBudget.load() > 0 || seekTargetSec >= 0.0);
+            if (m_paused.load() && !stepping) {
                 std::this_thread::sleep_for(std::chrono::milliseconds(25));
                 continue;
             }
@@ -282,7 +303,8 @@ void FFmpegMediaSource::decodeLoop() {
                                     }
                                     m_positionSec.store(pos);
                                     if (pos > m_durationSec.load()) m_durationSec.store(pos);
-                                    const double waitMs = (static_cast<double>(conv) * 1000.0 / 48000.0) / static_cast<double>(m_playbackSpeed);
+                                    const double curSpeed = static_cast<double>(std::clamp(m_playbackSpeed.load(), 0.25f, 2.0f));
+                                    const double waitMs = (static_cast<double>(conv) * 1000.0 / 48000.0) / curSpeed;
                                     if (waitMs > 1.0) {
                                         std::this_thread::sleep_for(std::chrono::microseconds(static_cast<int64_t>(waitMs * 1000.0)));
                                     }
@@ -302,6 +324,18 @@ void FFmpegMediaSource::decodeLoop() {
 
             if (avcodec_send_packet(decCtx, pkt) >= 0) {
                 while (m_running.load() && avcodec_receive_frame(decCtx, frame) == 0) {
+                    if (seekTargetSec >= 0.0) {
+                        if (m_pendingSeekFraction.load() >= 0.0f) {
+                            break; // Newer scrub position arrived; jump straight to it
+                        }
+                        if (frame->best_effort_timestamp != AV_NOPTS_VALUE && tbSec > 0.0) {
+                            const double frameSec = std::max(0.0, static_cast<double>(frame->best_effort_timestamp) * tbSec);
+                            if (frameSec + (0.5 / std::max(1.0, fps)) < seekTargetSec) {
+                                continue; // Fast-forward from keyframe to exact target frame
+                            }
+                        }
+                        seekTargetSec = -1.0;
+                    }
                     const int w = frame->width;
                     const int h = frame->height;
                     const auto srcFmt = static_cast<AVPixelFormat>(frame->format);
@@ -349,10 +383,14 @@ void FFmpegMediaSource::decodeLoop() {
                         }
                     }
 
-                    if (!isNetwork) {
+                    if (m_stepBudget.load() > 0) {
+                        m_stepBudget.fetch_sub(1);
+                    } else if (!isNetwork) {
+                        const double curSpeed = static_cast<double>(std::clamp(m_playbackSpeed.load(), 0.25f, 2.0f));
+                        const double curFrameDelayMs = baseFrameDelayMs / curSpeed;
                         const auto elapsedMs = std::chrono::duration<double, std::milli>(
                             std::chrono::steady_clock::now() - t0).count();
-                        const double waitMs = frameDelayMs - elapsedMs;
+                        const double waitMs = curFrameDelayMs - elapsedMs;
                         if (waitMs > 1.0) {
                             std::this_thread::sleep_for(
                                 std::chrono::microseconds(static_cast<int64_t>(waitMs * 1000.0)));

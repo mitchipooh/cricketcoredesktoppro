@@ -12,6 +12,7 @@
 #include <QScrollArea>
 #include <QTimer>
 #include <QWidget>
+#include <functional>
 #include <string>
 
 class SwitcherTile : public QWidget {
@@ -66,6 +67,7 @@ public:
     void setLiveMode(bool live, bool emitChange = false);
     void setSnapIntervalSec(double seconds, bool emitChange = false);
     void setOrientationHint(Qt::Orientation orientation);
+    void setSourceFilter(std::function<bool(const std::string& sourceId, bool usedInAnyScene)> filter);
     void refreshNow();
 
 signals:
@@ -105,6 +107,7 @@ private:
     QHash<QString, SwitcherTile*> m_tiles;
     QHash<QString, uint64_t> m_lastRevisions;
     QStringList m_tileOrder;
+    std::function<bool(const std::string& sourceId, bool usedInAnyScene)> m_sourceFilter;
 
     QTimer m_timer;
 };

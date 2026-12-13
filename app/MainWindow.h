@@ -1,5 +1,6 @@
 #pragma once
 
+#include "MatchGraphicSource.h"
 #include "OverlayRenderer.h"
 #include "PocketBaseSession.h"
 #include "StudioConfig.h"
@@ -35,7 +36,11 @@ public:
     explicit MainWindow(QWidget* parent = nullptr);
     ~MainWindow() override;
 
+    void closeEvent(QCloseEvent* event) override;
+
 private:
+    void shutdownAll();
+    bool m_shuttingDown = false;
     void setupUi();
     void setupDocks();
     void setupConnections();
@@ -64,6 +69,8 @@ private:
     void addBrowserSourceToPreview(const QString& label, const QString& url);
     void openAddPhoneCameraDialog();
     void openSettingsDialog();
+    void showStudioTour();
+    void resetDefaultLayout();
     void openSelectedSourceProperties();
     void interactWithSelectedSource();
     void openCustomHeroDialog();
@@ -86,6 +93,9 @@ private:
     void saveStudioProfile();
     void scheduleProfileSave();
     void ensureBeRightBackScene();
+    void ensureBuiltInMatchGraphicScenes();
+    void updateLiveMatchGraphics(const LiveMatchGraphicData& data);
+    bool isSourceVisibleInSwitcher(const std::string& sourceId, bool usedInAnyScene) const;
     void switchAccountContext(const QString& accountKey);
     void switchProfile(const QString& profileId);
     void createNewProfile(bool duplicateCurrent);
@@ -96,7 +106,7 @@ private:
     void refreshProfilesMenu();
     QString activeProfileName() const;
 
-    enum class DragMode { None, Move, ResizeTL, ResizeTR, ResizeBL, ResizeBR };
+    enum class DragMode { None, Move, ResizeTL, ResizeTR, ResizeBL, ResizeBR, CropL, CropR, CropT, CropB };
     DragMode m_dragMode = DragMode::None;
     std::string m_dragItemId;
     float m_dragStartNx = 0.0f;
@@ -124,6 +134,7 @@ private:
     bool m_streamDelayEnabled = true;
     int m_streamDelaySec = 5;
     bool m_stingerSfxEnabled = true;
+    bool m_hasCompletedTour = false;
     int m_stingerSfxVolumePct = 75;
     int m_sfxReplay = 1;
     int m_sfxLive = 3;
@@ -158,8 +169,11 @@ private:
     QPushButton* m_recordBtn = nullptr;
     QPushButton* m_replayBtn = nullptr;
     QPushButton* m_playReplayBtn = nullptr;
-    QComboBox* m_replaySpeedCombo = nullptr;
+    QSlider* m_replaySpeedSlider = nullptr;
+    QLabel* m_replaySpeedLabel = nullptr;
+    QPushButton* m_replayPrevFrameBtn = nullptr;
     QPushButton* m_replayPauseBtn = nullptr;
+    QPushButton* m_replayNextFrameBtn = nullptr;
     QPushButton* m_trimToggleBtn = nullptr;
     QPushButton* m_trimCancelBtn = nullptr;
     QSlider* m_replayScrubSlider = nullptr;
@@ -255,5 +269,6 @@ private:
     QString m_customMessage;
     QString m_customImageUrl;
     std::vector<cc::MatchSummary> m_loadedMatches;
+    QMap<QString, bool> m_switcherSourceOverrides;
     int m_cameraCounter = 1;
 };

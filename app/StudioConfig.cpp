@@ -238,6 +238,12 @@ StudioProfile StudioConfigStore::load(const QString& accountKey, const QString& 
     }
 
     p.sourceCounter = std::max(1, root.value("sourceCounter").toInt(1));
+    if (root.value("switcherSourceOverrides").isObject()) {
+        const QJsonObject swObj = root.value("switcherSourceOverrides").toObject();
+        for (auto it = swObj.begin(); it != swObj.end(); ++it) {
+            p.switcherSourceOverrides.insert(it.key(), it.value().toBool(true));
+        }
+    }
     p.previewSceneId = root.value("previewSceneId").toString().toStdString();
     p.programSceneId = root.value("programSceneId").toString().toStdString();
 
@@ -316,7 +322,7 @@ StudioProfile StudioConfigStore::load(const QString& accountKey, const QString& 
 
     p.autoSaveReplay = root.value("autoSaveReplay").toBool(true);
     p.autoPlayReplay = root.value("autoPlayReplay").toBool(false);
-    p.replaySpeedIndex = std::clamp(root.value("replaySpeedIndex").toInt(1), 0, 3);
+    p.replaySpeedIndex = root.value("replaySpeedIndex").toInt(50);
     p.automationMode = root.value("automationMode").toString("manual");
     p.recordingsDirectory = root.value("recordingsDirectory").toString();
     p.transitionTypeIndex = std::clamp(root.value("transitionTypeIndex").toInt(0), 0, 4);
@@ -330,6 +336,10 @@ StudioProfile StudioConfigStore::load(const QString& accountKey, const QString& 
     p.sfxReview = std::clamp(root.value("sfxReview").toInt(4), 0, 5);
     p.sfxFormat = std::clamp(root.value("sfxFormat").toInt(5), 0, 5);
     p.sfxEvent = std::clamp(root.value("sfxEvent").toInt(2), 0, 5);
+    p.micMuted = root.value("micMuted").toBool(false);
+    p.desktopAudioMuted = root.value("desktopAudioMuted").toBool(false);
+    p.phoneAudioMuted = root.value("phoneAudioMuted").toBool(false);
+    p.hasCompletedTour = root.value("hasCompletedTour").toBool(false);
 
     return p;
 }
@@ -383,6 +393,13 @@ void StudioConfigStore::save(const QString& accountKey, const QString& profileId
     root["destinations"] = arr;
 
     root["sourceCounter"] = p.sourceCounter;
+    {
+        QJsonObject swObj;
+        for (auto it = p.switcherSourceOverrides.begin(); it != p.switcherSourceOverrides.end(); ++it) {
+            swObj[it.key()] = it.value();
+        }
+        root["switcherSourceOverrides"] = swObj;
+    }
     root["previewSceneId"] = QString::fromStdString(p.previewSceneId);
     root["programSceneId"] = QString::fromStdString(p.programSceneId);
 
@@ -472,6 +489,10 @@ void StudioConfigStore::save(const QString& accountKey, const QString& profileId
     root["sfxReview"] = p.sfxReview;
     root["sfxFormat"] = p.sfxFormat;
     root["sfxEvent"] = p.sfxEvent;
+    root["micMuted"] = p.micMuted;
+    root["desktopAudioMuted"] = p.desktopAudioMuted;
+    root["phoneAudioMuted"] = p.phoneAudioMuted;
+    root["hasCompletedTour"] = p.hasCompletedTour;
 
     const QByteArray protectedBytes = protectBytes(QJsonDocument(root).toJson(QJsonDocument::Compact));
     QFile f(profileFilePath(accountKey, profileId));
@@ -503,6 +524,13 @@ bool StudioConfigStore::exportPortableJson(const StudioProfile& p, const QString
     root["desktopAudioGainPercent"] = sanitized.desktopAudioGainPercent;
     root["desktopAudioMuted"] = sanitized.desktopAudioMuted;
     root["sourceCounter"] = sanitized.sourceCounter;
+    {
+        QJsonObject swObj;
+        for (auto it = sanitized.switcherSourceOverrides.begin(); it != sanitized.switcherSourceOverrides.end(); ++it) {
+            swObj[it.key()] = it.value();
+        }
+        root["switcherSourceOverrides"] = swObj;
+    }
     root["previewSceneId"] = QString::fromStdString(sanitized.previewSceneId);
     root["programSceneId"] = QString::fromStdString(sanitized.programSceneId);
     root["commName"] = sanitized.commName;

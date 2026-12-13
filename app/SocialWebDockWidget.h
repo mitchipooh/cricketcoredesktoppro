@@ -17,6 +17,7 @@ public:
     ~SocialWebDockWidget() override;
 
     void setAccountKey(const QString& accountKey);
+    void setCricketCoreAuthJson(const QString& rawAuthJson);
     void setPlatformAndUrl(const QString& platform, const QString& url, bool navigateNow = true);
     void setZoomFactor(double zoom);
     double zoomFactor() const { return m_zoomFactor; }
@@ -35,6 +36,7 @@ protected:
 private:
     void ensureWebViewInitialized();
     void updateWebViewBounds();
+    void injectCricketCoreAuthScript();
 
     struct Impl;
     std::unique_ptr<Impl> m_impl;
@@ -51,6 +53,7 @@ private:
     QWidget* m_webContainer = nullptr;
 
     QString m_accountKey = "guest";
+    QString m_pbAuthJson;
     QString m_currentUrl;
     double m_zoomFactor = 0.75;
     bool m_updatingUi = false;

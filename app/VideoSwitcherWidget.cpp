@@ -333,6 +333,12 @@ void VideoSwitcherWidget::setOrientationHint(Qt::Orientation orientation) {
     updateResponsiveLayout();
 }
 
+void VideoSwitcherWidget::setSourceFilter(
+    std::function<bool(const std::string& sourceId, bool usedInAnyScene)> filter) {
+    m_sourceFilter = std::move(filter);
+    refreshNow();
+}
+
 void VideoSwitcherWidget::refreshNow() {
     if (isVisible()) {
         sampleSourcesTick();
@@ -516,7 +522,12 @@ void VideoSwitcherWidget::sampleSourcesTick() {
         if (!src) continue;
         const std::string id = src->id();
         if (id == "src_replay_active" || id == "src_replay_preview") continue;
-        if (id.rfind("slate_", 0) == 0 && !usedInAnyScene.count(id)) continue;
+        const bool isUsed = usedInAnyScene.count(id) > 0;
+        if (m_sourceFilter) {
+            if (!m_sourceFilter(id, isUsed)) continue;
+        } else {
+            if ((id.rfind("slate_", 0) == 0 || id.rfind("mg_", 0) == 0) && !isUsed) continue;
+        }
         switcherSources.push_back(src);
     }
 

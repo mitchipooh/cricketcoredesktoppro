@@ -50,8 +50,12 @@ struct SceneItem {
     std::string name;
     float x = 0.0f;       // normalized [0..1]
     float y = 0.0f;       // normalized [0..1]
-    float width = 1.0f;   // normalized [0..1]
-    float height = 1.0f;  // normalized [0..1]
+    float width = 1.0f;   // normalized (can exceed 1.0 for overscan)
+    float height = 1.0f;  // normalized (can exceed 1.0 for overscan)
+    float cropLeft = 0.0f;   // [0..0.95] OBS-style Alt+drag edge crop
+    float cropTop = 0.0f;
+    float cropRight = 0.0f;
+    float cropBottom = 0.0f;
     float opacity = 1.0f;
     bool visible = true;
     bool restartOnActivate = false;
