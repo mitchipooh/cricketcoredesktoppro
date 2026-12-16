@@ -42,6 +42,7 @@
 #include <QProgressBar>
 #include <QPushButton>
 #include <QRegularExpression>
+#include <QRandomGenerator>
 #include <QScrollArea>
 #include <QSet>
 #include <QSlider>
@@ -2914,8 +2915,16 @@ void MainWindow::refreshSourcesList() {
             lwItem->setData(Qt::UserRole, QString::fromStdString(item.id));
             m_sourcesList->addItem(lwItem);
 
-            // Right-aligned checkbox to toggle visibility in the Video Switcher
-            auto* rowW = new QWidget(m_sourcesList);
+            // Right-aligned checkbox to toggle visibility in the Video Switcher.
+            // Ignore mouse events on the transparent container so clicks pass through to QListWidget
+            // (allowing normal source selection, checkbox toggling, double-click, and context menus).
+            struct PassThroughRowWidget : public QWidget {
+                using QWidget::QWidget;
+                void mousePressEvent(QMouseEvent* e) override { e->ignore(); }
+                void mouseReleaseEvent(QMouseEvent* e) override { e->ignore(); }
+                void mouseDoubleClickEvent(QMouseEvent* e) override { e->ignore(); }
+            };
+            auto* rowW = new PassThroughRowWidget(m_sourcesList);
             rowW->setAttribute(Qt::WA_TranslucentBackground);
             rowW->setStyleSheet("background: transparent;");
             auto* rowL = new QHBoxLayout(rowW);
@@ -4587,9 +4596,38 @@ void MainWindow::triggerOverBreakAd(bool manual) {
         }
         return;
     }
-    if (!m_engine.sceneGraph().getSceneCopy(m_autoAdSceneId)) return;
+    auto adScene = m_engine.sceneGraph().getSceneCopy(m_autoAdSceneId);
+    if (!adScene) return;
     const std::string curProg = m_engine.sceneGraph().programSceneId();
     if (curProg == m_autoAdSceneId) return;
+
+    // Pick one source within the Ad Scene at random (avoiding immediate repeat when 2+ sources exist)
+    QString chosenAdName;
+    if (!adScene->items.empty()) {
+        int pickIdx = 0;
+        if (adScene->items.size() > 1) {
+            std::vector<int> candidates;
+            candidates.reserve(adScene->items.size());
+            for (int i = 0; i < static_cast<int>(adScene->items.size()); ++i) {
+                if (adScene->items[i].id != m_lastRandomAdItemId) candidates.push_back(i);
+            }
+            if (!candidates.empty()) {
+                pickIdx = candidates[QRandomGenerator::global()->bounded(static_cast<int>(candidates.size()))];
+            } else {
+                pickIdx = QRandomGenerator::global()->bounded(static_cast<int>(adScene->items.size()));
+            }
+        }
+        const std::string chosenId = adScene->items[pickIdx].id;
+        chosenAdName = QString::fromStdString(adScene->items[pickIdx].name);
+        m_lastRandomAdItemId = chosenId;
+        for (const auto& it : adScene->items) {
+            const bool shouldShow = (it.id == chosenId);
+            if (it.visible != shouldShow) {
+                m_engine.sceneGraph().setItemVisibility(m_autoAdSceneId, it.id, shouldShow);
+            }
+        }
+    }
+
     m_preAdProgramSceneId = curProg;
     m_autoAdPlaying = true;
     m_autoAdRemainingSec = m_autoAdSecSpin ? m_autoAdSecSpin->value() : 30;
@@ -4597,14 +4635,20 @@ void MainWindow::triggerOverBreakAd(bool manual) {
     if (!m_studioMode) m_engine.sceneGraph().setPreviewScene(m_autoAdSceneId);
     onSceneActivated(m_autoAdSceneId);
     refreshScenesList();
+    refreshSourcesList();
     if (m_switcherWidget) m_switcherWidget->refreshNow();
     if (m_autoAdTriggerBtn) m_autoAdTriggerBtn->setText("Stop Ad");
     if (m_autoAdStatusLabel) {
-        m_autoAdStatusLabel->setText(QString("Ad playing — returning in %1s").arg(m_autoAdRemainingSec));
+        m_autoAdStatusLabel->setText(chosenAdName.isEmpty()
+            ? QString("Ad playing — returning in %1s").arg(m_autoAdRemainingSec)
+            : QString("Ad: %1 (%2s)").arg(chosenAdName).arg(m_autoAdRemainingSec));
         m_autoAdStatusLabel->setVisible(true);
     }
     if (m_autoAdTimer) m_autoAdTimer->start();
-    statusBar()->showMessage(QString("%1 — playing Ad Scene for %2s").arg(manual ? "Manual Ad" : "Over completed").arg(m_autoAdRemainingSec), 4000);
+    statusBar()->showMessage(QString("%1 — playing %2 for %3s")
+        .arg(manual ? "Manual Ad" : "Over completed")
+        .arg(chosenAdName.isEmpty() ? QString("Ad Scene") : chosenAdName)
+        .arg(m_autoAdRemainingSec), 4000);
 }
 
 void MainWindow::stopOverBreakAd(bool restoreScene) {

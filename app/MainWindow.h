@@ -194,6 +194,7 @@ private:
     QTimer* m_autoAdTimer = nullptr;
     std::string m_autoAdSceneId;
     std::string m_preAdProgramSceneId;
+    std::string m_lastRandomAdItemId;
     bool m_autoAdPlaying = false;
     int m_autoAdRemainingSec = 0;
     int m_lastCompletedOvers = -1;
