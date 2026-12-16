@@ -1,5 +1,6 @@
 #include "MainWindow.h"
 #include "AuthDialog.h"
+#include "YouTubeBroadcastDialog.h"
 #include "D3D11ViewportWidget.h"
 #include "StudioConfig.h"
 #include "BroadcastSlateSource.h"
@@ -702,6 +703,38 @@ void MainWindow::setupDocks() {
     scenesL->setContentsMargins(4, 4, 4, 4);
     scenesL->setSpacing(3);
     m_scenesList = new QListWidget();
+    m_infoOverlayBar = new QWidget();
+    auto* infoOverlayL = new QVBoxLayout(m_infoOverlayBar);
+    infoOverlayL->setContentsMargins(0, 2, 0, 2);
+    infoOverlayL->setSpacing(2);
+    auto* infoOverlayLbl = new QLabel("Info Overlay:");
+    infoOverlayLbl->setStyleSheet("font-size: 11px; font-weight: 700; color: #94A3B8;");
+    m_infoOverlayCombo = new QComboBox();
+    m_infoOverlayCombo->setToolTip("Select which Info Overlay to display in the Info Overlays scene");
+    infoOverlayL->addWidget(infoOverlayLbl);
+    infoOverlayL->addWidget(m_infoOverlayCombo);
+    m_infoOverlayBar->setVisible(false);
+
+    connect(m_infoOverlayCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int idx) {
+        if (idx < 0 || !m_infoOverlayCombo) return;
+        const std::string itemId = m_infoOverlayCombo->itemData(idx).toString().toStdString();
+        if (itemId.empty()) return;
+        const std::string sceneId = m_engine.sceneGraph().previewSceneId();
+        auto sc = m_engine.sceneGraph().getSceneCopy(sceneId);
+        if (!sc) return;
+        for (const auto& it : sc->items) {
+            const bool isInfoItem = (it.sourceId.rfind("slate_", 0) == 0 || it.sourceId.rfind("mg_", 0) == 0);
+            if (!isInfoItem) continue;
+            const bool shouldShow = (it.id == itemId);
+            if (it.visible != shouldShow) {
+                m_engine.sceneGraph().setItemVisibility(sceneId, it.id, shouldShow);
+            }
+        }
+        refreshSourcesList();
+        if (m_switcherWidget) m_switcherWidget->refreshNow();
+        scheduleProfileSave();
+    });
+
     auto* sceneBtnRow = new FlowLayout(nullptr, 0, 3, 3);
     auto* addSceneBtn = new QPushButton("+ Add");
     auto* renameSceneBtn = new QPushButton("Rename");
@@ -710,6 +743,7 @@ void MainWindow::setupDocks() {
     sceneBtnRow->addWidget(renameSceneBtn);
     sceneBtnRow->addWidget(delSceneBtn);
     scenesL->addWidget(m_scenesList, 1);
+    scenesL->addWidget(m_infoOverlayBar);
     scenesL->addLayout(sceneBtnRow);
     scenesDock->setWidget(scenesW);
     addDockWidget(Qt::BottomDockWidgetArea, scenesDock);
@@ -2405,14 +2439,16 @@ void MainWindow::setupConnections() {
         const bool visible = (item->checkState() == Qt::Checked);
         m_engine.sceneGraph().setItemVisibility(sceneId, itemId, visible);
 
-        // In Be Right Back scene, checking one built-in slate auto-switches from other slates (1-click design swap!)
+        // In Info Overlays scene, checking one built-in slate/graphic auto-switches from others (1-click design swap!)
         if (visible) {
             if (auto sc = m_engine.sceneGraph().getSceneCopy(sceneId)) {
                 auto picked = m_engine.sceneGraph().getItemCopy(sceneId, itemId);
-                if (picked && picked->sourceId.rfind("slate_", 0) == 0) {
+                const bool pickedInfo = picked && (picked->sourceId.rfind("slate_", 0) == 0 || picked->sourceId.rfind("mg_", 0) == 0);
+                if (pickedInfo) {
                     bool changedOthers = false;
                     for (const auto& other : sc->items) {
-                        if (other.id != itemId && other.visible && other.sourceId.rfind("slate_", 0) == 0) {
+                        const bool otherInfo = (other.sourceId.rfind("slate_", 0) == 0 || other.sourceId.rfind("mg_", 0) == 0);
+                        if (other.id != itemId && other.visible && otherInfo) {
                             m_engine.sceneGraph().setItemVisibility(sceneId, other.id, false);
                             changedOthers = true;
                         }
@@ -2423,6 +2459,7 @@ void MainWindow::setupConnections() {
                 }
             }
         }
+        refreshInfoOverlayDropdown();
         scheduleProfileSave();
     });
 
@@ -2762,6 +2799,7 @@ void MainWindow::refreshScenesList() {
     if (m_previewHdrLabel) m_previewHdrLabel->setText("PREVIEW (STAGED): " + previewName.toUpper());
     if (m_programHdrLabel) m_programHdrLabel->setText("PROGRAM (LIVE): " + programName.toUpper());
     m_scenesList->blockSignals(false);
+    refreshInfoOverlayDropdown();
 }
 
 bool MainWindow::isSourceVisibleInSwitcher(const std::string& sourceId, bool usedInAnyScene) const {
@@ -2813,6 +2851,7 @@ void MainWindow::refreshSourcesList() {
         }
     }
     m_sourcesList->blockSignals(false);
+    refreshInfoOverlayDropdown();
     refreshActiveSourceMixer();
 }
 
@@ -4127,10 +4166,171 @@ void MainWindow::loadStudioProfile() {
     }
     setAutomationMode(p.automationMode, false);
 
-    ensureBeRightBackScene();
-    ensureBuiltInMatchGraphicScenes();
+    ensureInfoOverlaysScene();
     m_engine.syncMultiSceneReplayBuffers();
     m_loadingProfile = false;
+}
+
+void MainWindow::ensureInfoOverlaysScene() {
+    static const std::unordered_set<std::string> kLegacyInfoScenes = {
+        "Be Right Back",
+        "Innings Break Slate",
+        "Team vs Team",
+        "Score at the Break",
+        "Match Result",
+        "Match Graphics"
+    };
+
+    auto isBuiltInInfoItem = [](const cc::SceneItem& item) {
+        return item.sourceId.rfind("slate_", 0) == 0 ||
+               item.sourceId.rfind("mg_", 0) == 0 ||
+               item.sourceId == "src_slate";
+    };
+
+    std::string infoSceneId;
+    std::string preferredVisibleSourceId;
+    const auto allScenes = m_engine.sceneGraph().scenes();
+
+    // Reuse an existing "Info Overlays" scene if present
+    for (const auto& sc : allScenes) {
+        if (sc.name == "Info Overlays") {
+            infoSceneId = sc.id;
+            break;
+        }
+    }
+
+    // Otherwise upgrade legacy "Be Right Back" / "Innings Break Slate" into "Info Overlays"
+    if (infoSceneId.empty()) {
+        for (const auto& sc : allScenes) {
+            if (sc.name == "Be Right Back" || sc.name == "Innings Break Slate") {
+                m_engine.sceneGraph().renameScene(sc.id, "Info Overlays");
+                if (sc.items.size() == 1 && sc.items.front().sourceId == "src_slate") {
+                    m_engine.sceneGraph().clearSceneItems(sc.id);
+                    m_engine.removeSource("src_slate");
+                }
+                infoSceneId = sc.id;
+                break;
+            }
+        }
+    }
+
+    if (infoSceneId.empty()) {
+        infoSceneId = m_engine.sceneGraph().ensureSceneAtIndex("Info Overlays", 2);
+    }
+
+    // Consolidate any remaining legacy info-only scenes into "Info Overlays"
+    for (const auto& sc : allScenes) {
+        if (sc.id == infoSceneId) continue;
+        if (!kLegacyInfoScenes.count(sc.name)) continue;
+        bool allBuiltIn = true;
+        for (const auto& item : sc.items) {
+            if (!isBuiltInInfoItem(item)) {
+                allBuiltIn = false;
+                break;
+            }
+            if (item.visible && preferredVisibleSourceId.empty()) {
+                preferredVisibleSourceId = item.sourceId;
+            }
+        }
+        if (allBuiltIn) {
+            m_engine.sceneGraph().removeScene(sc.id);
+        }
+    }
+
+    auto infoOpt = m_engine.sceneGraph().getSceneCopy(infoSceneId);
+    if (!infoOpt) return;
+
+    std::unordered_set<std::string> existingSrcIds;
+    bool anyInfoVisible = false;
+    for (const auto& item : infoOpt->items) {
+        existingSrcIds.insert(item.sourceId);
+        if (item.visible && isBuiltInInfoItem(item)) {
+            anyInfoVisible = true;
+        }
+    }
+
+    bool firstAdded = true;
+    for (const auto& spec : builtInBroadcastSlates()) {
+        if (!m_engine.getSource(spec.id)) {
+            auto slateSrc = std::make_shared<BroadcastSlateSource>(
+                spec.id, spec.displayName, spec.presetKey, 1280, 720);
+            slateSrc->start();
+            m_engine.registerSource(slateSrc);
+        }
+        if (!existingSrcIds.count(spec.id)) {
+            cc::SceneItem item;
+            item.sourceId = spec.id;
+            item.name = spec.displayName;
+            item.x = 0.0f;
+            item.y = 0.0f;
+            item.width = 1.0f;
+            item.height = 1.0f;
+            item.opacity = 1.0f;
+            item.visible = (!anyInfoVisible && (preferredVisibleSourceId.empty() ? firstAdded : (spec.id == preferredVisibleSourceId)));
+            m_engine.sceneGraph().addItemToScene(infoSceneId, item);
+            if (item.visible) anyInfoVisible = true;
+            firstAdded = false;
+        }
+    }
+
+    for (const auto& spec : builtInMatchGraphics()) {
+        if (!m_engine.getSource(spec.id)) {
+            auto mgSrc = std::make_shared<MatchGraphicSource>(
+                spec.id, spec.displayName, spec.presetKey, 1280, 720);
+            mgSrc->start();
+            m_engine.registerSource(mgSrc);
+        }
+        if (!existingSrcIds.count(spec.id)) {
+            cc::SceneItem item;
+            item.sourceId = spec.id;
+            item.name = spec.sceneGroup + " — " + spec.displayName;
+            item.x = 0.0f;
+            item.y = 0.0f;
+            item.width = 1.0f;
+            item.height = 1.0f;
+            item.opacity = 1.0f;
+            item.visible = (!anyInfoVisible && (preferredVisibleSourceId.empty() ? firstAdded : (spec.id == preferredVisibleSourceId)));
+            m_engine.sceneGraph().addItemToScene(infoSceneId, item);
+            if (item.visible) anyInfoVisible = true;
+            firstAdded = false;
+        }
+    }
+}
+
+void MainWindow::refreshInfoOverlayDropdown() {
+    if (!m_infoOverlayBar || !m_infoOverlayCombo) return;
+    auto scene = m_engine.sceneGraph().getSceneCopy(m_engine.sceneGraph().previewSceneId());
+    if (!scene) {
+        m_infoOverlayBar->setVisible(false);
+        return;
+    }
+
+    std::vector<cc::SceneItem> infoItems;
+    for (const auto& item : scene->items) {
+        if (item.sourceId.rfind("slate_", 0) == 0 || item.sourceId.rfind("mg_", 0) == 0) {
+            infoItems.push_back(item);
+        }
+    }
+
+    if (infoItems.empty()) {
+        m_infoOverlayBar->setVisible(false);
+        return;
+    }
+
+    m_infoOverlayCombo->blockSignals(true);
+    m_infoOverlayCombo->clear();
+    int activeIdx = 0;
+    for (int i = 0; i < static_cast<int>(infoItems.size()); ++i) {
+        m_infoOverlayCombo->addItem(
+            QString::fromStdString(infoItems[i].name),
+            QString::fromStdString(infoItems[i].id));
+        if (infoItems[i].visible) {
+            activeIdx = i;
+        }
+    }
+    m_infoOverlayCombo->setCurrentIndex(activeIdx);
+    m_infoOverlayCombo->blockSignals(false);
+    m_infoOverlayBar->setVisible(true);
 }
 
 void MainWindow::ensureBeRightBackScene() {
@@ -5126,6 +5326,31 @@ void MainWindow::openSettingsDialog() {
     destForm->addRow("Stream Key:", keyEdit);
     stLayout->addLayout(destForm);
 
+    QString selectedYouTubeId;
+    auto* youtubeBtn = new QPushButton("Select scheduled YouTube stream...");
+    stLayout->addWidget(youtubeBtn);
+    auto* youtubeHint = new QLabel("Select a broadcast to add its encoder target and open its YouTube chat when you Save & Apply.");
+    youtubeHint->setWordWrap(true);
+    stLayout->addWidget(youtubeHint);
+    connect(youtubeBtn, &QPushButton::clicked, &dlg, [&]() {
+        YouTubeBroadcastDialog picker(&dlg);
+        if (picker.exec() != QDialog::Accepted) return;
+        cc::StreamDestination target;
+        target.id = "dest_youtube_scheduled";
+        target.name = ("YouTube: " + picker.broadcastTitle).toStdString();
+        target.rtmpUrl = picker.ingestionUrl.toStdString();
+        target.streamKey = picker.streamKey.toStdString();
+        target.enabled = true;
+        auto existing = std::find_if(dests.begin(), dests.end(), [](const auto& d) {
+            return d.id == "dest_youtube_scheduled";
+        });
+        if (existing == dests.end()) dests.push_back(target);
+        else *existing = target;
+        selectedYouTubeId = picker.broadcastId;
+        youtubeHint->setText("Selected: " + picker.broadcastTitle + " — Save & Apply to use this stream and chat.");
+        refillDests();
+    });
+
     auto* destBtns = new QHBoxLayout();
     auto* addDestBtn = new QPushButton("+ Add Target");
     auto* delDestBtn = new QPushButton("Remove Selected");
@@ -5512,6 +5737,14 @@ void MainWindow::openSettingsDialog() {
 
     if (dlg.exec() == QDialog::Accepted) {
         m_engine.setDestinations(dests);
+        const bool hasSelectedYouTube = std::any_of(dests.begin(), dests.end(), [](const auto& d) {
+            return d.id == "dest_youtube_scheduled";
+        });
+        if (!selectedYouTubeId.isEmpty() && hasSelectedYouTube && m_socialRightWidget) {
+            m_socialRightWidget->setPlatformAndUrl("YouTube Live Chat",
+                "https://www.youtube.com/live_chat?v=" + selectedYouTubeId + "&is_popout=1", true);
+            if (m_socialRightDock) { m_socialRightDock->show(); m_socialRightDock->raise(); }
+        }
         m_streamDelayEnabled = streamDelayCheck->isChecked();
         m_streamDelaySec = streamDelaySpin->value();
         m_engine.setStreamDelay(m_streamDelayEnabled, m_streamDelaySec);

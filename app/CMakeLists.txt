@@ -21,6 +21,8 @@ add_executable(CricketCoreDesktopPro WIN32
     StudioConfig.cpp
     AuthDialog.h
     AuthDialog.cpp
+    YouTubeBroadcastDialog.h
+    YouTubeBroadcastDialog.cpp
     MainWindow.h
     MainWindow.cpp
 )

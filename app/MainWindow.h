@@ -94,6 +94,8 @@ private:
     void scheduleProfileSave();
     void ensureBeRightBackScene();
     void ensureBuiltInMatchGraphicScenes();
+    void ensureInfoOverlaysScene();
+    void refreshInfoOverlayDropdown();
     void updateLiveMatchGraphics(const LiveMatchGraphicData& data);
     bool isSourceVisibleInSwitcher(const std::string& sourceId, bool usedInAnyScene) const;
     void switchAccountContext(const QString& accountKey);
@@ -182,6 +184,8 @@ private:
     double m_trimInSec = -1.0;
     QComboBox* m_transitionCombo = nullptr;
     QSpinBox* m_transitionMsSpin = nullptr;
+    QWidget* m_infoOverlayBar = nullptr;
+    QComboBox* m_infoOverlayCombo = nullptr;
     cc::TransitionType selectedTransitionType() const;
     double selectedTransitionDurationMs() const;
     QPushButton* m_strikerTagBtn = nullptr;

@@ -48,7 +48,7 @@ public class CamForegroundService extends Service {
                 ? new Notification.Builder(this, CHANNEL_ID)
                 : new Notification.Builder(this);
         Notification notif = nb
-                .setContentTitle("CricketCore Cam â€” LIVE")
+                .setContentTitle("CricketCore Cam Pro - LIVE")
                 .setContentText(status + " (tap to return)")
                 .setSmallIcon(android.R.drawable.presence_video_online)
                 .setContentIntent(pi)
