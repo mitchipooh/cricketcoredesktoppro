@@ -735,72 +735,6 @@ void MainWindow::setupDocks() {
         scheduleProfileSave();
     });
 
-    auto* autoAdBox = new QWidget();
-    auto* autoAdL = new QVBoxLayout(autoAdBox);
-    autoAdL->setContentsMargins(0, 4, 0, 2);
-    autoAdL->setSpacing(3);
-    auto* autoAdTop = new QHBoxLayout();
-    autoAdTop->setContentsMargins(0, 0, 0, 0);
-    autoAdTop->setSpacing(4);
-    m_autoAdCheck = new QCheckBox("Auto Ad After Over");
-    m_autoAdCheck->setToolTip("Automatically switch to the selected Ad Scene after every completed over, then return to live");
-    m_autoAdCheck->setStyleSheet("font-size: 11px; font-weight: 700; color: #F59E0B;");
-    m_autoAdSecSpin = new QSpinBox();
-    m_autoAdSecSpin->setRange(5, 300);
-    m_autoAdSecSpin->setValue(30);
-    m_autoAdSecSpin->setSuffix("s");
-    m_autoAdSecSpin->setMaximumWidth(62);
-    m_autoAdSecSpin->setToolTip("Duration to play the Ad Scene before returning to the live scene");
-    autoAdTop->addWidget(m_autoAdCheck, 1);
-    autoAdTop->addWidget(m_autoAdSecSpin);
-    auto* autoAdRow2 = new QHBoxLayout();
-    autoAdRow2->setContentsMargins(0, 0, 0, 0);
-    autoAdRow2->setSpacing(4);
-    m_autoAdSceneCombo = new QComboBox();
-    m_autoAdSceneCombo->setToolTip("Select which scene plays automatically after each completed over (or when triggered manually)");
-    m_autoAdTriggerBtn = new QPushButton("Play Ad");
-    m_autoAdTriggerBtn->setMaximumWidth(64);
-    m_autoAdTriggerBtn->setToolTip("Manually trigger the selected Ad Scene now (auto-returns after the set duration)");
-    m_autoAdTriggerBtn->setStyleSheet("QPushButton { background: #B45309; color: white; border: none; border-radius: 3px; padding: 2px 6px; font-size: 10px; font-weight: 700; } QPushButton:hover { background: #D97706; }");
-    autoAdRow2->addWidget(m_autoAdSceneCombo, 1);
-    autoAdRow2->addWidget(m_autoAdTriggerBtn);
-    m_autoAdStatusLabel = new QLabel();
-    m_autoAdStatusLabel->setStyleSheet("font-size: 10px; font-weight: 700; color: #F59E0B;");
-    m_autoAdStatusLabel->setVisible(false);
-    autoAdL->addLayout(autoAdTop);
-    autoAdL->addLayout(autoAdRow2);
-    autoAdL->addWidget(m_autoAdStatusLabel);
-
-    connect(m_autoAdTriggerBtn, &QPushButton::clicked, this, [this]() {
-        if (m_autoAdPlaying) {
-            stopOverBreakAd(true);
-        } else {
-            triggerOverBreakAd(true);
-        }
-    });
-
-    m_autoAdTimer = new QTimer(this);
-    m_autoAdTimer->setInterval(1000);
-    connect(m_autoAdTimer, &QTimer::timeout, this, [this]() {
-        if (!m_autoAdPlaying) { m_autoAdTimer->stop(); return; }
-        --m_autoAdRemainingSec;
-        if (m_autoAdRemainingSec <= 0) {
-            stopOverBreakAd(true);
-        } else if (m_autoAdStatusLabel) {
-            m_autoAdStatusLabel->setText(QString("Ad playing — returning in %1s").arg(m_autoAdRemainingSec));
-        }
-    });
-    connect(m_autoAdCheck, &QCheckBox::toggled, this, [this](bool checked) {
-        if (!checked && m_autoAdPlaying) stopOverBreakAd(true);
-        refreshScenesList();
-    });
-    connect(m_autoAdSceneCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int idx) {
-        if (idx >= 0 && m_autoAdSceneCombo) {
-            m_autoAdSceneId = m_autoAdSceneCombo->itemData(idx).toString().toStdString();
-            refreshScenesList();
-        }
-    });
-
     auto* sceneBtnRow = new FlowLayout(nullptr, 0, 3, 3);
     auto* addSceneBtn = new QPushButton("+ Add");
     auto* renameSceneBtn = new QPushButton("Rename");
@@ -810,7 +744,6 @@ void MainWindow::setupDocks() {
     sceneBtnRow->addWidget(delSceneBtn);
     scenesL->addWidget(m_scenesList, 1);
     scenesL->addWidget(m_infoOverlayBar);
-    scenesL->addWidget(autoAdBox);
     scenesL->addLayout(sceneBtnRow);
     scenesDock->setWidget(scenesW);
     addDockWidget(Qt::BottomDockWidgetArea, scenesDock);
@@ -1379,6 +1312,79 @@ void MainWindow::setupDocks() {
     matchL->addStretch(1);
     matchDock->setWidget(wrapDockScrollable(matchW));
     addDockWidget(Qt::BottomDockWidgetArea, matchDock);
+
+    // 3b. Ad Switcher Dock (standalone movable/floatable panel below Match Sync & Broadcast Overlays)
+    auto* adSwitcherDock = new QDockWidget("Ad Switcher", this);
+    adSwitcherDock->setObjectName("dock_ad_switcher");
+    auto* autoAdBox = new QWidget();
+    auto* autoAdL = new QVBoxLayout(autoAdBox);
+    autoAdL->setContentsMargins(6, 4, 6, 4);
+    autoAdL->setSpacing(4);
+    auto* autoAdTop = new QHBoxLayout();
+    autoAdTop->setContentsMargins(0, 0, 0, 0);
+    autoAdTop->setSpacing(6);
+    m_autoAdCheck = new QCheckBox("Auto Ad After Over");
+    m_autoAdCheck->setToolTip("Automatically switch to the selected Ad Scene after every completed over, then return to live");
+    m_autoAdCheck->setStyleSheet("font-size: 11px; font-weight: 700; color: #F59E0B;");
+    m_autoAdSecSpin = new QSpinBox();
+    m_autoAdSecSpin->setRange(5, 300);
+    m_autoAdSecSpin->setValue(30);
+    m_autoAdSecSpin->setSuffix("s");
+    m_autoAdSecSpin->setMaximumWidth(64);
+    m_autoAdSecSpin->setToolTip("Duration to play the Ad Scene before returning to the live scene");
+    autoAdTop->addWidget(m_autoAdCheck, 1);
+    autoAdTop->addWidget(m_autoAdSecSpin);
+    auto* autoAdRow2 = new QHBoxLayout();
+    autoAdRow2->setContentsMargins(0, 0, 0, 0);
+    autoAdRow2->setSpacing(6);
+    m_autoAdSceneCombo = new QComboBox();
+    m_autoAdSceneCombo->setToolTip("Select which scene plays automatically after each completed over (or when triggered manually)");
+    m_autoAdTriggerBtn = new QPushButton("Play Ad");
+    m_autoAdTriggerBtn->setMaximumWidth(72);
+    m_autoAdTriggerBtn->setToolTip("Manually trigger the selected Ad Scene now (auto-returns after the set duration)");
+    m_autoAdTriggerBtn->setStyleSheet("QPushButton { background: #B45309; color: white; border: none; border-radius: 3px; padding: 3px 8px; font-size: 11px; font-weight: 700; } QPushButton:hover { background: #D97706; }");
+    autoAdRow2->addWidget(m_autoAdSceneCombo, 1);
+    autoAdRow2->addWidget(m_autoAdTriggerBtn);
+    m_autoAdStatusLabel = new QLabel();
+    m_autoAdStatusLabel->setStyleSheet("font-size: 10px; font-weight: 700; color: #F59E0B;");
+    m_autoAdStatusLabel->setVisible(false);
+    autoAdL->addLayout(autoAdTop);
+    autoAdL->addLayout(autoAdRow2);
+    autoAdL->addWidget(m_autoAdStatusLabel);
+    autoAdL->addStretch(1);
+    adSwitcherDock->setWidget(wrapDockScrollable(autoAdBox));
+    addDockWidget(Qt::BottomDockWidgetArea, adSwitcherDock);
+    splitDockWidget(matchDock, adSwitcherDock, Qt::Vertical);
+
+    connect(m_autoAdTriggerBtn, &QPushButton::clicked, this, [this]() {
+        if (m_autoAdPlaying) {
+            stopOverBreakAd(true);
+        } else {
+            triggerOverBreakAd(true);
+        }
+    });
+
+    m_autoAdTimer = new QTimer(this);
+    m_autoAdTimer->setInterval(1000);
+    connect(m_autoAdTimer, &QTimer::timeout, this, [this]() {
+        if (!m_autoAdPlaying) { m_autoAdTimer->stop(); return; }
+        --m_autoAdRemainingSec;
+        if (m_autoAdRemainingSec <= 0) {
+            stopOverBreakAd(true);
+        } else if (m_autoAdStatusLabel) {
+            m_autoAdStatusLabel->setText(QString("Ad playing — returning in %1s").arg(m_autoAdRemainingSec));
+        }
+    });
+    connect(m_autoAdCheck, &QCheckBox::toggled, this, [this](bool checked) {
+        if (!checked && m_autoAdPlaying) stopOverBreakAd(true);
+        refreshScenesList();
+    });
+    connect(m_autoAdSceneCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int idx) {
+        if (idx >= 0 && m_autoAdSceneCombo) {
+            m_autoAdSceneId = m_autoAdSceneCombo->itemData(idx).toString().toStdString();
+            refreshScenesList();
+        }
+    });
 
     // 4. Audio Mixer Dock (Side-by-side with Match Sync, responsive for any dock area)
     auto* audioDock = new QDockWidget("Audio Mixer", this);
