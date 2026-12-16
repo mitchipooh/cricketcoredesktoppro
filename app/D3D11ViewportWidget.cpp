@@ -80,7 +80,7 @@ void D3D11ViewportWidget::mousePressEvent(QMouseEvent* event) {
     if (event->button() == Qt::LeftButton && width() > 0 && height() > 0) {
         const float nx = static_cast<float>(event->position().x()) / static_cast<float>(width());
         const float ny = static_cast<float>(event->position().y()) / static_cast<float>(height());
-        emit canvasMousePressed(std::clamp(nx, 0.0f, 1.0f), std::clamp(ny, 0.0f, 1.0f));
+        emit canvasMousePressed(std::clamp(nx, -3.0f, 4.0f), std::clamp(ny, -3.0f, 4.0f));
     }
     QWidget::mousePressEvent(event);
 }
@@ -97,7 +97,7 @@ void D3D11ViewportWidget::mouseMoveEvent(QMouseEvent* event) {
     if (width() > 0 && height() > 0) {
         const float nx = static_cast<float>(event->position().x()) / static_cast<float>(width());
         const float ny = static_cast<float>(event->position().y()) / static_cast<float>(height());
-        emit canvasMouseMoved(std::clamp(nx, 0.0f, 1.0f), std::clamp(ny, 0.0f, 1.0f));
+        emit canvasMouseMoved(std::clamp(nx, -3.0f, 4.0f), std::clamp(ny, -3.0f, 4.0f));
     }
     QWidget::mouseMoveEvent(event);
 }
@@ -112,7 +112,7 @@ void D3D11ViewportWidget::mouseReleaseEvent(QMouseEvent* event) {
     if (event->button() == Qt::LeftButton && width() > 0 && height() > 0) {
         const float nx = static_cast<float>(event->position().x()) / static_cast<float>(width());
         const float ny = static_cast<float>(event->position().y()) / static_cast<float>(height());
-        emit canvasMouseReleased(std::clamp(nx, 0.0f, 1.0f), std::clamp(ny, 0.0f, 1.0f));
+        emit canvasMouseReleased(std::clamp(nx, -3.0f, 4.0f), std::clamp(ny, -3.0f, 4.0f));
     }
     QWidget::mouseReleaseEvent(event);
 }
