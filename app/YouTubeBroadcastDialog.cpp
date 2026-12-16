@@ -15,6 +15,7 @@
 #include <QListWidget>
 #include <QNetworkReply>
 #include <QPushButton>
+#include <QSettings>
 #include <QStandardPaths>
 #include <QTcpSocket>
 #include <QTimer>
@@ -94,15 +95,20 @@ YouTubeBroadcastDialog::YouTubeBroadcastDialog(QWidget* parent) : QDialog(parent
                     const bool ok = reply->error() == QNetworkReply::NoError;
                     reply->deleteLater();
                     token = obj.value("access_token").toString();
+                    const QString newRefresh = obj.value("refresh_token").toString();
+                    const int expiresIn = obj.value("expires_in").toInt(3500);
                     verifier.clear();
-                    clientSecret.clear();
                     if (!ok || token.isEmpty()) { fail("Google sign-in failed. Check the Desktop app credentials and consent screen configuration."); return; }
-                    login->setEnabled(false);
+                    if (!newRefresh.isEmpty()) refreshToken = newRefresh;
+                    saveSession(token, refreshToken, expiresIn);
+                    login->setText("Switch YouTube account");
+                    login->setEnabled(true);
                     loadBroadcasts();
                 });
             });
         }
     });
+    QTimer::singleShot(0, this, [this] { tryRestoreSession(); });
 }
 
 void YouTubeBroadcastDialog::fail(const QString& message) {
@@ -112,7 +118,7 @@ void YouTubeBroadcastDialog::fail(const QString& message) {
     use->setEnabled(false);
 }
 
-void YouTubeBroadcastDialog::signIn() {
+bool YouTubeBroadcastDialog::loadOAuthClientConfig() {
     clientId = qEnvironmentVariable("CRICKETCORE_YOUTUBE_CLIENT_ID").trimmed();
     clientSecret = qEnvironmentVariable("CRICKETCORE_YOUTUBE_CLIENT_SECRET").trimmed();
     if (clientId.isEmpty() || clientSecret.isEmpty()) {
@@ -135,7 +141,67 @@ void YouTubeBroadcastDialog::signIn() {
             }
         }
     }
-    if (clientId.isEmpty() || clientSecret.isEmpty()) {
+    return !clientId.isEmpty() && !clientSecret.isEmpty();
+}
+
+void YouTubeBroadcastDialog::saveSession(const QString& accessToken, const QString& refToken, int expiresInSec) {
+    QSettings settings("CricketCore", "DesktopPro");
+    settings.setValue("youtube/accessToken", accessToken);
+    if (!refToken.isEmpty()) settings.setValue("youtube/refreshToken", refToken);
+    const qint64 expEpoch = QDateTime::currentSecsSinceEpoch() + std::max(60, expiresInSec - 60);
+    settings.setValue("youtube/tokenExpiry", expEpoch);
+}
+
+void YouTubeBroadcastDialog::tryRestoreSession() {
+    QSettings settings("CricketCore", "DesktopPro");
+    const QString savedAccess = settings.value("youtube/accessToken").toString().trimmed();
+    const QString savedRefresh = settings.value("youtube/refreshToken").toString().trimmed();
+    const qint64 expEpoch = settings.value("youtube/tokenExpiry").toLongLong();
+    refreshToken = savedRefresh;
+    if (!savedAccess.isEmpty() && QDateTime::currentSecsSinceEpoch() < expEpoch) {
+        token = savedAccess;
+        login->setText("Switch YouTube account");
+        loadBroadcasts();
+        return;
+    }
+    if (!savedRefresh.isEmpty() && loadOAuthClientConfig()) {
+        refreshAccessToken(savedRefresh);
+    }
+}
+
+void YouTubeBroadcastDialog::refreshAccessToken(const QString& refToken) {
+    status->setText("Restoring YouTube session...");
+    login->setEnabled(false);
+    QUrlQuery body;
+    body.addQueryItem("client_id", clientId);
+    body.addQueryItem("client_secret", clientSecret);
+    body.addQueryItem("refresh_token", refToken);
+    body.addQueryItem("grant_type", "refresh_token");
+    QNetworkRequest req(QUrl("https://oauth2.googleapis.com/token"));
+    req.setHeader(QNetworkRequest::ContentTypeHeader, "application/x-www-form-urlencoded");
+    req.setTransferTimeout(30000);
+    auto* reply = network.post(req, body.query(QUrl::FullyEncoded).toUtf8());
+    connect(reply, &QNetworkReply::finished, this, [this, reply, refToken] {
+        const auto obj = QJsonDocument::fromJson(reply->readAll()).object();
+        const bool ok = reply->error() == QNetworkReply::NoError;
+        reply->deleteLater();
+        const QString newToken = obj.value("access_token").toString();
+        const int expiresIn = obj.value("expires_in").toInt(3500);
+        if (!ok || newToken.isEmpty()) {
+            login->setEnabled(true);
+            status->setText("Sign in to your YouTube channel to select a live or scheduled stream.");
+            return;
+        }
+        token = newToken;
+        saveSession(token, refToken, expiresIn);
+        login->setText("Switch YouTube account");
+        login->setEnabled(true);
+        loadBroadcasts();
+    });
+}
+
+void YouTubeBroadcastDialog::signIn() {
+    if (!loadOAuthClientConfig()) {
         fail("YouTube OAuth config not found. Place cricketcore-desktop-youtube-oauth.json next to the app or on your Desktop.");
         return;
     }
@@ -157,7 +223,8 @@ void YouTubeBroadcastDialog::signIn() {
     query.addQueryItem("state", state);
     query.addQueryItem("code_challenge", QString::fromLatin1(QCryptographicHash::hash(verifier.toUtf8(), QCryptographicHash::Sha256).toBase64(QByteArray::Base64UrlEncoding | QByteArray::OmitTrailingEquals)));
     query.addQueryItem("code_challenge_method", "S256");
-    query.addQueryItem("prompt", "select_account");
+    query.addQueryItem("access_type", "offline");
+    query.addQueryItem("prompt", "select_account consent");
     url.setQuery(query);
     login->setEnabled(false);
     status->setText("Complete Google sign-in in your browser. Waiting up to 3 minutes...");
@@ -191,26 +258,36 @@ void YouTubeBroadcastDialog::loadBroadcasts(const QString& page) {
     refresh->setEnabled(false);
     login->setEnabled(false);
     use->setEnabled(false);
-    status->setText("Loading scheduled broadcasts...");
+    status->setText("Loading active and scheduled broadcasts...");
+    loadBroadcastsForStatus("active", page);
+}
+
+void YouTubeBroadcastDialog::loadBroadcastsForStatus(const QString& statusFilter, const QString& page) {
     QUrlQuery query;
     query.addQueryItem("part", "snippet,contentDetails,status");
-    query.addQueryItem("broadcastStatus", "upcoming");
+    query.addQueryItem("broadcastStatus", statusFilter);
     query.addQueryItem("maxResults", "50");
     if (!page.isEmpty()) query.addQueryItem("pageToken", page);
-    get("liveBroadcasts", query, [this](QJsonObject obj) {
+    get("liveBroadcasts", query, [this, statusFilter](QJsonObject obj) {
         for (const auto& entry : obj.value("items").toArray()) {
             const auto broadcast = entry.toObject();
             const auto snippet = broadcast.value("snippet").toObject();
             const auto date = QDateTime::fromString(snippet.value("scheduledStartTime").toString(), Qt::ISODate);
-            auto* item = new QListWidgetItem(snippet.value("title").toString() + " — " + (date.isValid() ? date.toLocalTime().toString("yyyy-MM-dd HH:mm t") : "Time not set"), broadcasts);
+            const QString badge = (statusFilter == "active") ? "[LIVE] " : "[SCHEDULED] ";
+            auto* item = new QListWidgetItem(badge + snippet.value("title").toString() + " — " + (date.isValid() ? date.toLocalTime().toString("yyyy-MM-dd HH:mm t") : "Live / Time not set"), broadcasts);
             item->setData(Qt::UserRole, broadcast);
             item->setToolTip("https://www.youtube.com/watch?v=" + broadcast.value("id").toString());
         }
         const QString next = obj.value("nextPageToken").toString();
-        if (!next.isEmpty()) { loadBroadcasts(next); return; }
+        if (!next.isEmpty()) { loadBroadcastsForStatus(statusFilter, next); return; }
+        if (statusFilter == "active") {
+            loadBroadcastsForStatus("upcoming", {});
+            return;
+        }
+        login->setEnabled(true);
         refresh->setEnabled(true);
         use->setEnabled(broadcasts->currentRow() >= 0);
-        status->setText(broadcasts->count() ? "Select a scheduled broadcast. Its existing bound stream must be configured in YouTube Studio." : "No scheduled broadcasts found. Schedule one in YouTube Studio, then refresh.");
+        status->setText(broadcasts->count() ? "Select a live or scheduled broadcast. Its existing bound stream must be configured in YouTube Studio." : "No active or scheduled broadcasts found. Start or schedule one in YouTube Studio, then refresh.");
     });
 }
 

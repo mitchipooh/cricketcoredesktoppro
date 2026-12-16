@@ -2909,28 +2909,54 @@ void MainWindow::refreshSourcesList() {
     m_sourcesList->clear();
     if (auto scene = m_engine.sceneGraph().getSceneCopy(m_engine.sceneGraph().previewSceneId())) {
         for (const auto& item : scene->items) {
-            auto* lwItem = new QListWidgetItem(QString::fromStdString(item.name));
-            lwItem->setFlags(lwItem->flags() | Qt::ItemIsUserCheckable);
-            lwItem->setCheckState(item.visible ? Qt::Checked : Qt::Unchecked);
+            auto* lwItem = new QListWidgetItem();
             lwItem->setData(Qt::UserRole, QString::fromStdString(item.id));
+            lwItem->setSizeHint(QSize(0, 24));
             m_sourcesList->addItem(lwItem);
 
-            // Right-aligned checkbox to toggle visibility in the Video Switcher.
-            // Ignore mouse events on the transparent container so clicks pass through to QListWidget
-            // (allowing normal source selection, checkbox toggling, double-click, and context menus).
-            struct PassThroughRowWidget : public QWidget {
-                using QWidget::QWidget;
-                void mousePressEvent(QMouseEvent* e) override { e->ignore(); }
-                void mouseReleaseEvent(QMouseEvent* e) override { e->ignore(); }
-                void mouseDoubleClickEvent(QMouseEvent* e) override { e->ignore(); }
+            // Build explicit row controls inside the item widget so visibility checkbox,
+            // row selection, double-click properties, and SW toggle all work reliably.
+            struct ClickableSourceRow : public QWidget {
+                QListWidget* list;
+                QListWidgetItem* item;
+                std::function<void()> onDoubleClick;
+                ClickableSourceRow(QListWidget* l, QListWidgetItem* it, std::function<void()> dbl, QWidget* parent = nullptr)
+                    : QWidget(parent), list(l), item(it), onDoubleClick(std::move(dbl)) {}
+                void mousePressEvent(QMouseEvent* e) override {
+                    if (list && item) list->setCurrentItem(item);
+                    QWidget::mousePressEvent(e);
+                }
+                void mouseDoubleClickEvent(QMouseEvent* e) override {
+                    if (list && item) list->setCurrentItem(item);
+                    if (onDoubleClick) onDoubleClick();
+                    QWidget::mouseDoubleClickEvent(e);
+                }
             };
-            auto* rowW = new PassThroughRowWidget(m_sourcesList);
+            auto* rowW = new ClickableSourceRow(m_sourcesList, lwItem, [this]() { openSelectedSourceProperties(); }, m_sourcesList);
             rowW->setAttribute(Qt::WA_TranslucentBackground);
             rowW->setStyleSheet("background: transparent;");
             auto* rowL = new QHBoxLayout(rowW);
-            rowL->setContentsMargins(0, 0, 4, 0);
-            rowL->setSpacing(0);
-            rowL->addStretch(1);
+            rowL->setContentsMargins(4, 0, 4, 0);
+            rowL->setSpacing(6);
+
+            auto* visCheck = new QCheckBox(rowW);
+            visCheck->setChecked(item.visible);
+            visCheck->setToolTip("Show or hide this source in the scene");
+            visCheck->setStyleSheet("QCheckBox { background: transparent; } QCheckBox::indicator { width: 14px; height: 14px; }");
+            const std::string itemIdStr = item.id;
+            connect(visCheck, &QCheckBox::toggled, this, [this, lwItem, itemIdStr](bool checked) {
+                if (m_sourcesList && lwItem) m_sourcesList->setCurrentItem(lwItem);
+                const std::string sceneId = m_engine.sceneGraph().previewSceneId();
+                m_engine.sceneGraph().setItemVisibility(sceneId, itemIdStr, checked);
+                if (m_switcherWidget) m_switcherWidget->refreshNow();
+                scheduleProfileSave();
+            });
+            rowL->addWidget(visCheck);
+
+            auto* nameLbl = new QLabel(QString::fromStdString(item.name), rowW);
+            nameLbl->setStyleSheet("color: #E2E8F0; font-size: 11px; background: transparent;");
+            nameLbl->setAttribute(Qt::WA_TransparentForMouseEvents, true);
+            rowL->addWidget(nameLbl, 1);
 
             auto* swCheck = new QCheckBox("SW", rowW);
             swCheck->setToolTip("Show this source in the Video Switcher");

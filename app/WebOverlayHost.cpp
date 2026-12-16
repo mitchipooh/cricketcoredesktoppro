@@ -779,6 +779,7 @@ void WebOverlayHost::openInteractDialog(QWidget* parent, const QString& title) {
         RECT origBounds{0, 0, m_width, m_height};
         m_impl->controller->put_Bounds(origBounds);
         m_impl->controller->put_IsVisible(TRUE);
+        m_impl->controller->NotifyParentWindowPositionChanged();
         // Capture current URL in case user navigated inside the Interact dialog
         LPWSTR uriPtr = nullptr;
         if (m_impl->webview && SUCCEEDED(m_impl->webview->get_Source(&uriPtr)) && uriPtr) {
@@ -789,11 +790,19 @@ void WebOverlayHost::openInteractDialog(QWidget* parent, const QString& title) {
                 emit urlChanged(curUri);
             }
         }
-        // Restart CDP screencast cleanly after controller reparenting
+        // Restart CDP screencast after WebView2 finishes re-attaching its surface to hostHwnd
         if (m_active) {
             m_impl->stopScreencast();
-            m_impl->startScreencast(m_width, m_height);
             if (!m_captureTimer.isActive()) m_captureTimer.start();
+            QTimer::singleShot(150, this, [this]() {
+                if (m_impl && !m_impl->destroyed && m_active && !m_impl->interacting && m_impl->controller) {
+                    RECT b{0, 0, m_width, m_height};
+                    m_impl->controller->put_Bounds(b);
+                    m_impl->controller->put_IsVisible(TRUE);
+                    m_impl->controller->NotifyParentWindowPositionChanged();
+                    m_impl->startScreencast(m_width, m_height);
+                }
+            });
         }
     }
 #else
