@@ -735,6 +735,72 @@ void MainWindow::setupDocks() {
         scheduleProfileSave();
     });
 
+    auto* autoAdBox = new QWidget();
+    auto* autoAdL = new QVBoxLayout(autoAdBox);
+    autoAdL->setContentsMargins(0, 4, 0, 2);
+    autoAdL->setSpacing(3);
+    auto* autoAdTop = new QHBoxLayout();
+    autoAdTop->setContentsMargins(0, 0, 0, 0);
+    autoAdTop->setSpacing(4);
+    m_autoAdCheck = new QCheckBox("Auto Ad After Over");
+    m_autoAdCheck->setToolTip("Automatically switch to the selected Ad Scene after every completed over, then return to live");
+    m_autoAdCheck->setStyleSheet("font-size: 11px; font-weight: 700; color: #F59E0B;");
+    m_autoAdSecSpin = new QSpinBox();
+    m_autoAdSecSpin->setRange(5, 300);
+    m_autoAdSecSpin->setValue(30);
+    m_autoAdSecSpin->setSuffix("s");
+    m_autoAdSecSpin->setMaximumWidth(62);
+    m_autoAdSecSpin->setToolTip("Duration to play the Ad Scene before returning to the live scene");
+    autoAdTop->addWidget(m_autoAdCheck, 1);
+    autoAdTop->addWidget(m_autoAdSecSpin);
+    auto* autoAdRow2 = new QHBoxLayout();
+    autoAdRow2->setContentsMargins(0, 0, 0, 0);
+    autoAdRow2->setSpacing(4);
+    m_autoAdSceneCombo = new QComboBox();
+    m_autoAdSceneCombo->setToolTip("Select which scene plays automatically after each completed over (or when triggered manually)");
+    m_autoAdTriggerBtn = new QPushButton("Play Ad");
+    m_autoAdTriggerBtn->setMaximumWidth(64);
+    m_autoAdTriggerBtn->setToolTip("Manually trigger the selected Ad Scene now (auto-returns after the set duration)");
+    m_autoAdTriggerBtn->setStyleSheet("QPushButton { background: #B45309; color: white; border: none; border-radius: 3px; padding: 2px 6px; font-size: 10px; font-weight: 700; } QPushButton:hover { background: #D97706; }");
+    autoAdRow2->addWidget(m_autoAdSceneCombo, 1);
+    autoAdRow2->addWidget(m_autoAdTriggerBtn);
+    m_autoAdStatusLabel = new QLabel();
+    m_autoAdStatusLabel->setStyleSheet("font-size: 10px; font-weight: 700; color: #F59E0B;");
+    m_autoAdStatusLabel->setVisible(false);
+    autoAdL->addLayout(autoAdTop);
+    autoAdL->addLayout(autoAdRow2);
+    autoAdL->addWidget(m_autoAdStatusLabel);
+
+    connect(m_autoAdTriggerBtn, &QPushButton::clicked, this, [this]() {
+        if (m_autoAdPlaying) {
+            stopOverBreakAd(true);
+        } else {
+            triggerOverBreakAd(true);
+        }
+    });
+
+    m_autoAdTimer = new QTimer(this);
+    m_autoAdTimer->setInterval(1000);
+    connect(m_autoAdTimer, &QTimer::timeout, this, [this]() {
+        if (!m_autoAdPlaying) { m_autoAdTimer->stop(); return; }
+        --m_autoAdRemainingSec;
+        if (m_autoAdRemainingSec <= 0) {
+            stopOverBreakAd(true);
+        } else if (m_autoAdStatusLabel) {
+            m_autoAdStatusLabel->setText(QString("Ad playing — returning in %1s").arg(m_autoAdRemainingSec));
+        }
+    });
+    connect(m_autoAdCheck, &QCheckBox::toggled, this, [this](bool checked) {
+        if (!checked && m_autoAdPlaying) stopOverBreakAd(true);
+        refreshScenesList();
+    });
+    connect(m_autoAdSceneCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int idx) {
+        if (idx >= 0 && m_autoAdSceneCombo) {
+            m_autoAdSceneId = m_autoAdSceneCombo->itemData(idx).toString().toStdString();
+            refreshScenesList();
+        }
+    });
+
     auto* sceneBtnRow = new FlowLayout(nullptr, 0, 3, 3);
     auto* addSceneBtn = new QPushButton("+ Add");
     auto* renameSceneBtn = new QPushButton("Rename");
@@ -744,6 +810,7 @@ void MainWindow::setupDocks() {
     sceneBtnRow->addWidget(delSceneBtn);
     scenesL->addWidget(m_scenesList, 1);
     scenesL->addWidget(m_infoOverlayBar);
+    scenesL->addWidget(autoAdBox);
     scenesL->addLayout(sceneBtnRow);
     scenesDock->setWidget(scenesW);
     addDockWidget(Qt::BottomDockWidgetArea, scenesDock);
@@ -2784,6 +2851,9 @@ void MainWindow::refreshScenesList() {
             programName = label;
             label += "  [LIVE]";
         }
+        if (m_autoAdCheck && m_autoAdCheck->isChecked() && !m_autoAdSceneId.empty() && scenes[i].id == m_autoAdSceneId) {
+            label += "  [AD]";
+        }
         if (scenes[i].id == previewId) {
             previewName = QString::fromStdString(scenes[i].name);
             selectRow = i;
@@ -2799,6 +2869,19 @@ void MainWindow::refreshScenesList() {
     if (m_previewHdrLabel) m_previewHdrLabel->setText("PREVIEW (STAGED): " + previewName.toUpper());
     if (m_programHdrLabel) m_programHdrLabel->setText("PROGRAM (LIVE): " + programName.toUpper());
     m_scenesList->blockSignals(false);
+    if (m_autoAdSceneCombo) {
+        m_autoAdSceneCombo->blockSignals(true);
+        m_autoAdSceneCombo->clear();
+        m_autoAdSceneCombo->addItem("Select Ad Scene...", QString());
+        int adIdx = 0;
+        for (int i = 0; i < static_cast<int>(scenes.size()); ++i) {
+            const QString sid = QString::fromStdString(scenes[i].id);
+            m_autoAdSceneCombo->addItem(QString::fromStdString(scenes[i].name), sid);
+            if (scenes[i].id == m_autoAdSceneId) adIdx = i + 1;
+        }
+        m_autoAdSceneCombo->setCurrentIndex(adIdx);
+        m_autoAdSceneCombo->blockSignals(false);
+    }
     refreshInfoOverlayDropdown();
 }
 
@@ -4463,6 +4546,68 @@ void MainWindow::updateLiveMatchGraphics(const LiveMatchGraphicData& data) {
             mg->updateMatchData(data);
         }
     }
+    // Monitor completed overs from live match scorebar data for Auto Ad After Over
+    const QString oversStr = data.currentOvers.section(' ', 0, 0).trimmed();
+    const QStringList parts = oversStr.split('.');
+    bool okOv = false;
+    const int completedOvers = parts.isEmpty() ? -1 : parts[0].toInt(&okOv);
+    const int ballsInOver = (parts.size() > 1) ? parts[1].toInt() : 0;
+    if (okOv) {
+        if (!m_lastAutoAdBattingTeam.isEmpty() && data.battingTeam != m_lastAutoAdBattingTeam) {
+            m_lastCompletedOvers = completedOvers;
+        } else if (m_lastCompletedOvers >= 0 && completedOvers > m_lastCompletedOvers && ballsInOver == 0) {
+            triggerOverBreakAd();
+        }
+        m_lastCompletedOvers = completedOvers;
+        m_lastAutoAdBattingTeam = data.battingTeam;
+    }
+}
+
+void MainWindow::triggerOverBreakAd(bool manual) {
+    if (!manual && (!m_autoAdCheck || !m_autoAdCheck->isChecked())) return;
+    if (m_autoAdSceneId.empty() || m_autoAdPlaying) {
+        if (manual && m_autoAdSceneId.empty()) {
+            statusBar()->showMessage("Select an Ad Scene first.", 3000);
+        }
+        return;
+    }
+    if (!m_engine.sceneGraph().getSceneCopy(m_autoAdSceneId)) return;
+    const std::string curProg = m_engine.sceneGraph().programSceneId();
+    if (curProg == m_autoAdSceneId) return;
+    m_preAdProgramSceneId = curProg;
+    m_autoAdPlaying = true;
+    m_autoAdRemainingSec = m_autoAdSecSpin ? m_autoAdSecSpin->value() : 30;
+    m_engine.sceneGraph().setProgramScene(m_autoAdSceneId);
+    if (!m_studioMode) m_engine.sceneGraph().setPreviewScene(m_autoAdSceneId);
+    onSceneActivated(m_autoAdSceneId);
+    refreshScenesList();
+    if (m_switcherWidget) m_switcherWidget->refreshNow();
+    if (m_autoAdTriggerBtn) m_autoAdTriggerBtn->setText("Stop Ad");
+    if (m_autoAdStatusLabel) {
+        m_autoAdStatusLabel->setText(QString("Ad playing — returning in %1s").arg(m_autoAdRemainingSec));
+        m_autoAdStatusLabel->setVisible(true);
+    }
+    if (m_autoAdTimer) m_autoAdTimer->start();
+    statusBar()->showMessage(QString("%1 — playing Ad Scene for %2s").arg(manual ? "Manual Ad" : "Over completed").arg(m_autoAdRemainingSec), 4000);
+}
+
+void MainWindow::stopOverBreakAd(bool restoreScene) {
+    if (m_autoAdTimer) m_autoAdTimer->stop();
+    const bool wasPlaying = m_autoAdPlaying;
+    m_autoAdPlaying = false;
+    m_autoAdRemainingSec = 0;
+    if (m_autoAdTriggerBtn) m_autoAdTriggerBtn->setText("Play Ad");
+    if (m_autoAdStatusLabel) m_autoAdStatusLabel->setVisible(false);
+    if (wasPlaying && restoreScene && !m_preAdProgramSceneId.empty() &&
+        m_engine.sceneGraph().getSceneCopy(m_preAdProgramSceneId)) {
+        m_engine.sceneGraph().setProgramScene(m_preAdProgramSceneId);
+        if (!m_studioMode) m_engine.sceneGraph().setPreviewScene(m_preAdProgramSceneId);
+        onSceneActivated(m_preAdProgramSceneId);
+        refreshScenesList();
+        if (m_switcherWidget) m_switcherWidget->refreshNow();
+        statusBar()->showMessage("Ad break finished — returned to live scene", 3000);
+    }
+    m_preAdProgramSceneId.clear();
 }
 
 void MainWindow::saveStudioProfile() {
