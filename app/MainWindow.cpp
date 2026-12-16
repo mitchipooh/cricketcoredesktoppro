@@ -3111,7 +3111,9 @@ void MainWindow::refreshHighlightsList() {
         return "  [★ " + tags.join(", ") + "]";
     };
 
-    for (const auto& h : m_engine.highlights()) {
+    const auto highlights = m_engine.highlights();
+    for (auto it = highlights.rbegin(); it != highlights.rend(); ++it) {
+        const auto& h = *it;
         const QString ctx = QString::fromStdString(h.scoreContext);
         const bool isFile = ctx.endsWith(".mkv", Qt::CaseInsensitive) || ctx.endsWith(".mp4", Qt::CaseInsensitive);
         auto* item = new QListWidgetItem(QString("T+%1s  %2  (%3)%4")
@@ -3462,13 +3464,21 @@ void MainWindow::triggerMatchEvent(const QString& eventCode, const QString& bann
 
 QString MainWindow::buildReplayContextLabel(const QString& eventTag) const {
     QString prefix = eventTag.trimmed().isEmpty() ? QString("Replay") : (eventTag.trimmed().toUpper() + "!");
-    QString scoreCtx;
-    if (!m_liveTeamA.isEmpty() && !m_liveScoreText.isEmpty()) {
-        scoreCtx = m_liveTeamA + " " + m_liveScoreText;
-    } else if (!m_liveScoreText.isEmpty()) {
-        scoreCtx = m_liveScoreText;
+    QStringList parts;
+    parts << prefix;
+    if (!m_liveStrikerName.isEmpty() && !m_liveBowlerName.isEmpty()) {
+        parts << (m_liveStrikerName + " vs " + m_liveBowlerName);
+    } else if (!m_liveStrikerName.isEmpty()) {
+        parts << m_liveStrikerName;
+    } else if (!m_liveBowlerName.isEmpty()) {
+        parts << ("b " + m_liveBowlerName);
     }
-    return scoreCtx.isEmpty() ? prefix : (prefix + " · " + scoreCtx);
+    if (!m_liveTeamA.isEmpty() && !m_liveScoreText.isEmpty()) {
+        parts << (m_liveTeamA + " " + m_liveScoreText);
+    } else if (!m_liveScoreText.isEmpty()) {
+        parts << m_liveScoreText;
+    }
+    return parts.join(" · ");
 }
 
 void MainWindow::setAutomationMode(const QString& mode, bool pushToServer) {
